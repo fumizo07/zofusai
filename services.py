@@ -393,6 +393,20 @@ def search_threads_external(
     url = base + "p=1/sch=thr_sch/sch_range=board/word=" + quote_plus(keyword) + "/"
 
     resp = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+    if resp.status_code == 403:
+        # TEMP: 403 diagnostics only; remove after investigation.
+        body = resp.text[:16384].lower()
+        logging.warning(
+            "BAKUSAI_403_DIAG cloudflare_header=%s challenge_header=%s "
+            "retry_after_present=%s challenge_body=%s access_denied_body=%s "
+            "redirect_count=%s",
+            "cf-ray" in resp.headers,
+            resp.headers.get("cf-mitigated", "").lower() == "challenge",
+            "Retry-After" in resp.headers,
+            any(marker in body for marker in ("just a moment", "challenge-platform", "cf-chl-")),
+            any(marker in body for marker in ("access denied", "forbidden", "アクセス拒否", "アクセス制限")),
+            len(resp.history),
+        )
     resp.raise_for_status()
 
     soup = BeautifulSoup(resp.text, "html.parser")
