@@ -399,8 +399,8 @@ def search_threads_external(
 # soup = BeautifulSoup(resp.text, "html.parser")
 
 # 【変更後】
-html_text, _ = fetch_html_via_jp_proxy(url, timeout=30)
-soup = BeautifulSoup(html_text, "html.parser")
+    html_text, _ = fetch_html_via_jp_proxy(url, timeout=30)
+    soup = BeautifulSoup(html_text, "html.parser")
 
 
     threads: List[dict] = []
