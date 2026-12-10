@@ -9,9 +9,36 @@ from dataclasses import dataclass
 from typing import List, Optional
 from urllib.parse import urljoin
 
+import os
 import requests
 from bs4 import BeautifulSoup
 
+def fetch_html_via_jp_proxy(target_url: str, timeout: int = 30) -> str:
+  """API経由"""
+  api_key = os.environ.get("SCRAPING_API_KEY", "").strip()
+
+  # APIキーが設定されていない場合は従来の通常アクセス
+  if not api_key:
+    resp = requests.get(target_url, headers=_build_headers(), timeout=timeout)
+    resp.raise_for_status()
+    return resp.text
+
+  # APIのエンドポイントとパラメータ
+  api_url = "https://zenrows.com"
+  params = {
+      "url": target_url,
+      "apikey": api_key,
+      "js_render": "true",  # JavaScriptチャレンジ認証を突破する
+      "antibot": "true",  # Cloudflare等のボット対策を回避する
+      "premium_proxy": "true",  # データセンターIPではなく住宅用IPを使う
+      "proxy_country": "jp",  # 日本国内のIPアドレスを指定する
+  }
+
+  resp = requests.get(api_url, params=params, timeout=timeout)
+  resp.raise_for_status()
+  # ZenRowsはリダイレクト後の最終URLをレスポンスヘッダ 'Zr-Final-Url' で返す
+  final_url = resp.headers.get("Zr-Final-Url") or target_url
+  return resp.text, final_url
 
 class ScrapingError(Exception):
     """スクレイピング時のエラー用のカスタム例外"""
@@ -137,25 +164,22 @@ def _build_headers() -> dict:
 
 
 def get_thread_title(url: str) -> Optional[str]:
-    """スレッドページのタイトル文字列を取得する。"""
-    try:
-        response = requests.get(url, headers=_build_headers(), timeout=10)
-    except Exception:
-        return None
-
-    if response.status_code != 200:
-        return None
-
-    soup = BeautifulSoup(response.text, "html.parser")
-    if soup.title and soup.title.string:
-        return soup.title.string.strip()
-
-    h1 = soup.find("h1")
-    if h1:
-        title = h1.get_text(strip=True)
-        if title:
-            return title
+  """スレッドページのタイトル文字列を取得する。"""
+  try:
+    html, _ = fetch_html_via_jp_proxy(url, timeout=35)
+  except Exception:
     return None
+
+  soup = BeautifulSoup(html, "html.parser")
+  if soup.title and soup.title.string:
+    return soup.title.string.strip()
+
+  h1 = soup.find("h1")
+  if h1:
+    title = h1.get_text(strip=True)
+    if title:
+      return title
+  return None
 
 
 def _parse_post_no_candidate(value: Optional[str]) -> Optional[int]:
@@ -322,65 +346,50 @@ def _parse_posts_from_soup(soup: BeautifulSoup) -> List[ScrapedPost]:
     return posts
 
 
-def _fetch_single_page(session: requests.Session, url: str, headers: dict) -> PageFetchResult:
-    """指定URLから1ページ分のレスと、後続ページ用の解決済みURLを取得する。"""
-    try:
-        response = session.get(url, headers=headers, timeout=10)
-    except Exception as exc:
-        raise ScrapingError(f"ページ取得に失敗しました: {exc}")
-
-    if response.status_code != 200:
-        raise ScrapingError(f"HTTPステータスコードが異常です: {response.status_code}")
-
-    html = response.text
-    soup = BeautifulSoup(html, "html.parser")
-    posts = _parse_posts_from_soup(soup)
-
-    if not posts:
-        for attempt in range(3):
-            time.sleep(0.6 * (attempt + 1) + random.uniform(0.0, 0.4))
-            try:
-                retry = session.get(url, headers=headers, timeout=10)
-            except Exception:
-                continue
-            if retry.status_code != 200:
-                continue
-
-            retry_soup = BeautifulSoup(retry.text, "html.parser")
-            retry_posts = _parse_posts_from_soup(retry_soup)
-            if retry_posts:
-                response = retry
-                html = retry.text
-                soup = retry_soup
-                posts = retry_posts
-                break
-
-    response_url = getattr(response, "url", "") or url
-    html_thread_url = _extract_ttgid_base_url(soup, url, response_url)
-    resolved_url = html_thread_url or response_url
-
-    if not posts:
-        try:
-            title = soup.title.string.strip() if soup.title and soup.title.string else ""
-        except Exception:
-            title = ""
-        logging.info(
-            "[SCRAPER][empty_res] url=%s final_url=%s status=%s title=%s len=%d "
-            "resbody=%d comment_text=%d dd_body=%d",
-            url,
-            resolved_url,
-            getattr(response, "status_code", None),
-            title,
-            len(html) if html else 0,
-            len(soup.select("div.resbody")),
-            len(soup.select("[itemprop='commentText']")),
-            len(soup.select("dd.body")),
-        )
-
-    return PageFetchResult(
-        posts=posts,
-        final_url=resolved_url,
+def _fetch_single_page(
+    session: requests.Session, url: str, headers: dict
+) -> PageFetchResult:
+  """指定URLから1ページ分のレスと、後続ページ用の解決済みURLを取得する。"""
+  try:
+    html, response_url = fetch_html_via_jp_proxy(url, timeout=35)
+  except requests.HTTPError as exc:
+    status = (
+        exc.response.status_code if exc.response is not None else "unknown"
     )
+    raise ScrapingError(f"HTTPステータスコードが異常です: {status}") from exc
+  except Exception as exc:
+    raise ScrapingError(f"ページ取得に失敗しました: {exc}") from exc
+
+  soup = BeautifulSoup(html, "html.parser")
+  posts = _parse_posts_from_soup(soup)
+
+  html_thread_url = _extract_ttgid_base_url(soup, url, response_url)
+  resolved_url = html_thread_url or response_url
+
+  if not posts:
+    try:
+      title = (
+          soup.title.string.strip() if soup.title and soup.title.string else ""
+      )
+    except Exception:
+      title = ""
+    logging.info(
+        "[SCRAPER][empty_res] url=%s final_url=%s title=%s len=%d "
+        "resbody=%d comment_text=%d dd_body=%d",
+        url,
+        resolved_url,
+        title,
+        len(html) if html else 0,
+        len(soup.select("div.resbody")),
+        len(soup.select("[itemprop='commentText']")),
+        len(soup.select("dd.body")),
+    )
+
+  return PageFetchResult(
+      posts=posts,
+      final_url=resolved_url,
+  )
+
 
 
 def _page_signature(posts: List[ScrapedPost]) -> tuple:
