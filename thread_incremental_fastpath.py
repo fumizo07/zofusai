@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import Iterable, Optional
-from types import SimpleNamespace
 
 import scraper
 import services
@@ -85,15 +84,11 @@ def _fetch_latest_snapshot(url: str) -> Optional[_LatestSnapshot]:
     """ルートページを1回取得し、表示中の最新・最終レスと投稿一覧を読む。"""
     root_url = refresh_fix._thread_root(url) or url
     try:
-      html_text, final_url = scraper.fetch_html_via_jp_proxy(
-          root_url, timeout=35
-      )
-      response = SimpleNamespace(
-          status_code=200,
-          text=html_text,
-          url=final_url,
-          raise_for_status=lambda: None,
-      )
+        response = scraper.requests.get(
+            root_url,
+            headers=scraper._build_headers(),
+            timeout=10,
+        )
     except Exception as exc:
         _LOGGER.info(
             "[THREAD_INCREMENTAL][snapshot_failed] url=%s error=%s",

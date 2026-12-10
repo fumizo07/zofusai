@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from constants import MAX_CACHED_THREADS
 from models import ThreadPost, CachedThread, CachedPost, ThreadMeta
-from scraper import fetch_posts_from_thread, get_thread_title, ScrapingError, fetch_html_via_jp_proxy
+from scraper import fetch_posts_from_thread, get_thread_title, ScrapingError
 from utils import simplify_thread_title, normalize_for_search, parse_anchors_csv, parse_posted_at_value
 
 try:
@@ -392,17 +392,10 @@ def search_threads_external(
 
     url = base + "p=1/sch=thr_sch/sch_range=board/word=" + quote_plus(keyword) + "/"
 
-# search_threads_external 内の変更箇所
-# 【変更前】
-# resp = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
-# resp.raise_for_status()
-# soup = BeautifulSoup(resp.text, "html.parser")
+    resp = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+    resp.raise_for_status()
 
-# 【変更後】
-    html_text, _ = fetch_html_via_jp_proxy(url, timeout=30)
-    soup = BeautifulSoup(html_text, "html.parser")
-
-
+    soup = BeautifulSoup(resp.text, "html.parser")
     threads: List[dict] = []
 
     threshold: Optional[datetime] = None

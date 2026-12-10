@@ -8,7 +8,6 @@ from typing import List, Optional, Dict, Tuple
 import requests
 from bs4 import BeautifulSoup
 from bs4.element import Tag, NavigableString
-from scraper import fetch_html_via_jp_proxy
 
 # ランキングページ URL テンプレート
 RANKING_URL_TEMPLATE = "https://bakusai.com/thr_tl/acode={acode}/ctgid={ctgid}/bid={bid}/"
@@ -122,38 +121,48 @@ def _parse_ranking_links(soup: BeautifulSoup, src_url: str) -> BoardRanking:
 
 
 def _fetch_from_web(acode: str, ctgid: str, bid: str) -> BoardRanking:
-     """
-       ページにアクセスしてランキングを取得。
-       失敗した場合はダミーデータ＋errorメッセージ付きで返す。
-       """
-     src_url = RANKING_URL_TEMPLATE.format(acode=acode, ctgid=ctgid, bid=bid)
+    """
+    ページにアクセスしてランキングを取得。
+    失敗した場合はダミーデータ＋errorメッセージ付きで返す。
+    """
+    src_url = RANKING_URL_TEMPLATE.format(acode=acode, ctgid=ctgid, bid=bid)
 
-     try:
-       html_text, _ = fetch_html_via_jp_proxy(src_url, timeout=35)
-       soup = BeautifulSoup(html_text, "html.parser")
-       ranking = _parse_ranking_links(soup, src_url)
-       return ranking
+    try:
+        headers = {
+            # 適当なブラウザっぽい UA を付けておく（403 対策）
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0 Safari/537.36"
+            )
+        }
+        resp = requests.get(src_url, headers=headers, timeout=10)
+        resp.raise_for_status()
 
-     except Exception as e:
-       logging.exception("爆サイランキング取得でエラーが発生しました。")
+        soup = BeautifulSoup(resp.text, "html.parser")
+        ranking = _parse_ranking_links(soup, src_url)
+        return ranking
 
-       # ここで返すダミーは「サイトが落ちてる or 仕様変更」のときの保険
-       dummy = BoardRanking(
-           osusume=[
-               RankingItem("ダミー店 おすすめ1", src_url),
-               RankingItem("ダミー店 おすすめ2", src_url),
-           ],
-           sogo=[
-               RankingItem("ダミー店 総合1", src_url),
-               RankingItem("ダミー店 総合2", src_url),
-           ],
-           kyujo=[
-               RankingItem("ダミー店 急上昇1", src_url),
-               RankingItem("ダミー店 急上昇2", src_url),
-           ],
-           error=str(e),
-       )
-       return dummy
+    except Exception as e:
+        logging.exception("爆サイランキング取得でエラーが発生しました。")
+
+        # ここで返すダミーは「サイトが落ちてる or 仕様変更」のときの保険
+        dummy = BoardRanking(
+            osusume=[
+                RankingItem("ダミー店 おすすめ1", src_url),
+                RankingItem("ダミー店 おすすめ2", src_url),
+            ],
+            sogo=[
+                RankingItem("ダミー店 総合1", src_url),
+                RankingItem("ダミー店 総合2", src_url),
+            ],
+            kyujo=[
+                RankingItem("ダミー店 急上昇1", src_url),
+                RankingItem("ダミー店 急上昇2", src_url),
+            ],
+            error=str(e),
+        )
+        return dummy
 
 
 def get_board_ranking(acode: str, ctgid: str, bid: str) -> Optional[BoardRanking]:
