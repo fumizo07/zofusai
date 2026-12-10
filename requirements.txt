@@ -7,4 +7,3 @@ requests
 beautifulsoup4
 python-multipart
 playwright==1.49.0
-patchright
