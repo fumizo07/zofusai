@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from typing import Iterable, Optional
+from types import SimpleNamespace
 
 import scraper
 import services
@@ -98,10 +99,12 @@ def _merge_posts(target: list[object], posts: Iterable[object]) -> int:
 def _inspect_declared_count(url: str) -> Optional[int]:
     """軽量な通常リクエストで総レス数だけ確認する。"""
     try:
-        response = scraper.requests.get(
-            url,
-            headers=scraper._build_headers(),
-            timeout=10,
+        html_text, final_url = scraper.fetch_html_via_jp_proxy(url, timeout=35)
+        response = SimpleNamespace(
+            status_code=200,
+            text=html_text,
+            url=final_url,
+            raise_for_status=lambda: None,
         )
     except Exception as exc:
         _LOGGER.info(
