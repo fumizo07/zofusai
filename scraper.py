@@ -9,9 +9,34 @@ from dataclasses import dataclass
 from typing import List, Optional
 from urllib.parse import urljoin
 
+import os
 import requests
 from bs4 import BeautifulSoup
 
+def fetch_html_via_jp_proxy(target_url: str, timeout: int = 30) -> str:
+  """API経由"""
+  api_key = os.environ.get("SCRAPING_API_KEY", "").strip()
+
+  # APIキーが設定されていない場合は従来の通常アクセス
+  if not api_key:
+    resp = requests.get(target_url, headers=_build_headers(), timeout=timeout)
+    resp.raise_for_status()
+    return resp.text
+
+  # APIのエンドポイントとパラメータ
+  api_url = "https://zenrows.com"
+  params = {
+      "url": target_url,
+      "apikey": api_key,
+      "js_render": "true",  # JavaScriptチャレンジ認証を突破する
+      "antibot": "true",  # Cloudflare等のボット対策を回避する
+      "premium_proxy": "true",  # データセンターIPではなく住宅用IPを使う
+      "proxy_country": "jp",  # 日本国内のIPアドレスを指定する
+  }
+
+  resp = requests.get(api_url, params=params, timeout=timeout)
+  resp.raise_for_status()
+  return resp.text
 
 class ScrapingError(Exception):
     """スクレイピング時のエラー用のカスタム例外"""
