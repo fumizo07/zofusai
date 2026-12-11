@@ -1,0 +1,87 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routers.device_search import MAX_BODY_BYTES, create_device_search_router
+
+PATH = "/api/device/v1/external-search/parse"
+AUTH = ("fixture-user", "fixture-password")
+HTML = (
+    '<html><body><article><a href="/thr_res/id=100/">架空テスト</a>'
+    '<span>最新レス投稿日時 2026/12/11 12:00</span></article></body></html>'
+)
+
+
+def client_for(user=AUTH[0], password=AUTH[1]):
+    app = FastAPI()
+    app.include_router(create_device_search_router(user, password))
+    return TestClient(app)
+
+
+def payload(**changes):
+    return {"html": HTML, "keyword": "テスト", "period": "all", **changes}
+
+
+class DeviceSearchTests(unittest.TestCase):
+    def setUp(self):
+        self.client = client_for()
+
+    def test_success_and_no_network(self):
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            response = self.client.post(PATH, json=payload(), auth=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"results": [{
+            "title": "架空テスト",
+            "url": "https://bakusai.com/thr_res/id=100/",
+            "last_post_at_str": "2026-12-11 12:00",
+        }]})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_no_match_after_recognized_rows(self):
+        response = self.client.post(PATH, json=payload(keyword="別の語"), auth=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"results": []})
+
+    def test_auth_required(self):
+        self.assertEqual(self.client.post(PATH, json=payload()).status_code, 401)
+        self.assertEqual(self.client.post(PATH, json=payload(), auth=("wrong", "wrong")).status_code, 401)
+
+    def test_auth_disabled_fails_closed(self):
+        self.assertEqual(client_for("", "").post(PATH, json=payload()).status_code, 503)
+
+    def test_browser_origin_rejected(self):
+        response = self.client.post(PATH, json=payload(), auth=AUTH, headers={"Origin": "https://example.invalid"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_invalid_content_type_and_encoding(self):
+        self.assertEqual(self.client.post(PATH, data="abc", auth=AUTH).status_code, 415)
+        self.assertEqual(self.client.post(PATH, json=payload(), auth=AUTH, headers={"Content-Encoding": "gzip"}).status_code, 415)
+
+    def test_payload_size(self):
+        response = self.client.post(PATH, content=b"x" * (MAX_BODY_BYTES + 1), headers={"Content-Type": "application/json"}, auth=AUTH)
+        self.assertEqual(response.status_code, 413)
+
+    def test_streamed_payload_size(self):
+        def chunks():
+            yield b"x" * MAX_BODY_BYTES
+            yield b"x"
+        response = self.client.post(PATH, content=chunks(), headers={"Content-Type": "application/json"}, auth=AUTH)
+        self.assertEqual(response.status_code, 413)
+
+    def test_invalid_payload(self):
+        for data in [payload(period="unknown"), payload(keyword=""), payload(keyword="x" * 201), payload(html=17), payload(url="https://example.invalid")]:
+            with self.subTest(data=data):
+                self.assertEqual(self.client.post(PATH, json=data, auth=AUTH).status_code, 422)
+        self.assertEqual(self.client.post(PATH, content="{", headers={"Content-Type": "application/json"}, auth=AUTH).status_code, 400)
+
+    def test_unknown_layout_and_invalid_url(self):
+        for html in ["<html><title>Access denied</title></html>", HTML.replace('href="/thr_res/', 'href="https://example.invalid/thr_res/'), HTML.replace('href="/thr_res/', 'href="javascript:/thr_res/')]:
+            with self.subTest(html=html):
+                self.assertEqual(self.client.post(PATH, json=payload(html=html), auth=AUTH).status_code, 422)
+
+
+if __name__ == "__main__":
+    unittest.main()
