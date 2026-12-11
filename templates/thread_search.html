@@ -255,14 +255,7 @@
     const currentBoardCategory = "{{ current_board_category|default('', true) }}";
     const currentBoardId = "{{ current_board_id|default('', true) }}";
 
-    const AREA_PREFIX_MAP = {
-        "1":  ["北海道", "札幌", "函館"],
-        "18": ["滋賀", "京都", "兵庫"],
-        "7":  ["大阪"],
-        "5":  ["愛知"],
-        "3":  ["東京", "西東京", "吉原"],
-        "10": ["福岡"]
-    };
+    const AREA_PREFIX_MAP = {{ area_board_prefixes|tojson }};
 
     function filterBoardsByArea(categoryId, areaCode) {
         let boards = BOARD_MASTER[categoryId] || [];

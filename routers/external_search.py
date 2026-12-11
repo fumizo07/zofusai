@@ -19,6 +19,11 @@ from sqlalchemy.orm import Session
 from app_context import templates
 from constants import (
     AREA_OPTIONS,
+    AREA_BOARD_PREFIXES,
+    DEFAULT_AREA,
+    DEFAULT_PERIOD,
+    DEFAULT_BOARD_CATEGORY,
+    DEFAULT_BOARD_ID_BY_CATEGORY,
     BOARD_CATEGORY_OPTIONS,
     BOARD_MASTER,
     PERIOD_OPTIONS,
@@ -53,14 +58,6 @@ router = APIRouter()
 # -------------------------
 # defaults（ここで統一）
 # -------------------------
-DEFAULT_AREA = "7"
-DEFAULT_PERIOD = "3m"
-DEFAULT_BOARD_CATEGORY = "103"
-DEFAULT_BOARD_ID_BY_CATEGORY = {
-    "103": "5922", 
-    "136": "1714",
-    "122": "61",
-}
 
 
 def _truthy(v: Optional[str]) -> bool:
@@ -625,6 +622,7 @@ def thread_search_page(
             "current_board_id": board_id,
             "recent_external_searches": recent_external_searches,
             "board_master_json": json.dumps(BOARD_MASTER, ensure_ascii=False),
+            "area_board_prefixes": AREA_BOARD_PREFIXES,
             "ranking_board": ranking_board,
             "ranking_board_label": ranking_board_label,
             "ranking_source_url": ranking_source_url,
