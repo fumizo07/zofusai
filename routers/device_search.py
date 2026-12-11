@@ -1,0 +1,119 @@
+"""Authenticated, read-only parser API. No outbound requests or database access."""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import secrets
+from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+
+from constants import PERIOD_OPTIONS, get_period_days
+from external_search_parser import parse_external_search_html
+
+MAX_BODY_BYTES = 1024 * 1024
+MAX_KEYWORD_LENGTH = 200
+MAX_ROWS = 500
+PERIOD_IDS = frozenset(p["id"] for p in PERIOD_OPTIONS)
+JST = ZoneInfo("Asia/Tokyo")
+
+
+def _valid_result_url(value: str) -> bool:
+    try:
+        url = urlsplit(value)
+        return (
+            url.scheme == "https"
+            and url.netloc.lower() in {"bakusai.com", "www.bakusai.com"}
+            and url.path.startswith("/thr_res/")
+            and not any(c.isspace() or c == "\\" for c in value)
+        )
+    except ValueError:
+        return False
+
+
+def _parse_payload(body: bytes) -> dict:
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise HTTPException(400, "Invalid JSON") from None
+    if not isinstance(data, dict) or set(data) != {"html", "keyword", "period"}:
+        raise HTTPException(422, "Expected html, keyword and period")
+    html, keyword, period = data["html"], data["keyword"], data["period"]
+    if not isinstance(html, str) or not html.strip():
+        raise HTTPException(422, "Missing HTML")
+    if not isinstance(keyword, str) or not (1 <= len(keyword.strip()) <= MAX_KEYWORD_LENGTH):
+        raise HTTPException(422, "Invalid keyword")
+    if not isinstance(period, str) or period not in PERIOD_IDS:
+        raise HTTPException(422, "Invalid period")
+    if "\x00" in html or any(0xD800 <= ord(c) <= 0xDFFF for c in html):
+        raise HTTPException(422, "Invalid HTML text")
+    # The existing parser cannot establish a true zero-result page without a
+    # recognized row. Fail closed for unknown layouts / error pages, rather
+    # than silently presenting them as a successful empty result.
+    rows = parse_external_search_html(html, "", None)
+    if not rows:
+        raise HTTPException(422, "Unrecognized search response")
+    if len(rows) > MAX_ROWS:
+        raise HTTPException(422, "Too many search results")
+    if any(not _valid_result_url(row["url"]) for row in rows):
+        raise HTTPException(422, "Invalid result URL")
+    days = get_period_days(period)
+    threshold = None if days is None else datetime.now(JST).replace(tzinfo=None) - timedelta(days=days)
+    results = parse_external_search_html(html, keyword.strip(), threshold)
+    return {"results": results}
+
+
+def create_device_search_router(username: str, password: str) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/api/device/v1/external-search/parse")
+    async def parse_device_search(request: Request):
+        # Match the configured existing Basic credentials, but fail closed
+        # even if the surrounding Web app has authentication disabled.
+        if not username or not password:
+            raise HTTPException(503, "Device API requires configured authentication")
+        auth = request.headers.get("authorization", "")
+        try:
+            scheme, token = auth.split(" ", 1)
+            if scheme.lower() != "basic":
+                raise ValueError
+            user, sep, pwd = base64.b64decode(token, validate=True).partition(b":")
+            if not sep:
+                raise ValueError
+            user_ok = secrets.compare_digest(user, username.encode("utf-8"))
+            pwd_ok = secrets.compare_digest(pwd, password.encode("utf-8"))
+        except (ValueError, UnicodeError, binascii.Error):
+            user_ok = pwd_ok = False
+        if not (user_ok and pwd_ok):
+            raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Basic"})
+        # This version is a native-client endpoint, not a browser POST API.
+        if "origin" in request.headers:
+            raise HTTPException(403, "Browser origin is not permitted")
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise HTTPException(415, "Expected application/json")
+        if request.headers.get("content-encoding", "identity").lower() != "identity":
+            raise HTTPException(415, "Compressed requests are not supported")
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                size = int(length)
+                if size < 0:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(400, "Invalid Content-Length") from None
+            if size > MAX_BODY_BYTES:
+                raise HTTPException(413, "Request too large")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_BODY_BYTES:
+                raise HTTPException(413, "Request too large")
+            body.extend(chunk)
+        result = await run_in_threadpool(_parse_payload, bytes(body))
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    return router
