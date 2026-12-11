@@ -46,7 +46,7 @@ class ExternalSearchParserTests(unittest.TestCase):
             + row("", "/thr_res/id=2/", "2026/12/11 12:00")
             + "<span>最新レス投稿日時 不明</span>"
         )
-        self.assertEqual(parse_external_search_html(html, "テスト"), [])
+        self.assertEqual(parse_external_search_html("<html><body>" + html + "</body></html>", "テスト"), [])
 
     def test_empty_and_nonmatching_html_preserve_current_behavior(self):
         for html in ("", "<p>架空の検索結果なし</p>", "<p>unsupported layout</p>"):
