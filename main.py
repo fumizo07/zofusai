@@ -15,6 +15,7 @@ from routers.internal_search import router as internal_router
 from routers.admin import router as admin_router
 from routers.threads import router as threads_router
 from routers.external_search import router as external_router
+from routers.device_search import create_device_search_router
 
 # ★ツールチップ用（既存）
 from preview_api import preview_api
@@ -115,6 +116,7 @@ app.include_router(internal_router)
 app.include_router(admin_router)
 app.include_router(threads_router)
 app.include_router(external_router)
+app.include_router(create_device_search_router(BASIC_AUTH_USER, BASIC_AUTH_PASS))
 
 # KB（既存）
 app.include_router(kb_router)
