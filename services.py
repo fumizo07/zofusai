@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, text, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from external_search_parser import parse_external_search_html
 from constants import MAX_CACHED_THREADS
 from models import ThreadPost, CachedThread, CachedPost, ThreadMeta
 from scraper import fetch_posts_from_thread, get_thread_title, ScrapingError
@@ -395,9 +396,6 @@ def search_threads_external(
     resp = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
     resp.raise_for_status()
 
-    soup = BeautifulSoup(resp.text, "html.parser")
-    threads: List[dict] = []
-
     threshold: Optional[datetime] = None
     if max_days is not None:
         if JST is not None:
@@ -406,68 +404,7 @@ def search_threads_external(
             now_jst = datetime.now()
         threshold = now_jst - timedelta(days=max_days)
 
-    keyword_norm = normalize_for_search(keyword)
-
-    for s in soup.find_all(string=re.compile("最新レス投稿日時")):
-        text_s = str(s)
-        match = re.search(r"(\d{4}/\d{2}/\d{2} \d{2}:\d{2})", text_s)
-        if not match:
-            continue
-        try:
-            dt = datetime.strptime(match.group(1), "%Y/%m/%d %H:%M")
-        except ValueError:
-            continue
-
-        if threshold is not None and dt < threshold:
-            continue
-
-        parent = s.parent
-        link = None
-        while parent is not None and getattr(parent, "name", None) not in ("html", "body"):
-            candidate = parent.find("a", href=True)
-            if candidate and "/thr_res/" in (candidate.get("href", "") or ""):
-                link = candidate
-                break
-            parent = parent.parent
-
-        if not link:
-            continue
-
-        title = (link.get_text() or "").strip()
-        if not title:
-            continue
-
-        title_norm = normalize_for_search(title)
-        if keyword_norm not in title_norm:
-            continue
-
-        href = (link.get("href", "") or "").strip()
-        if not href:
-            continue
-
-        if href.startswith("//"):
-            full_url = "https:" + href
-        elif href.startswith("/"):
-            full_url = "https://bakusai.com" + href
-        else:
-            full_url = href
-
-        threads.append(
-            {
-                "title": title,
-                "url": full_url,
-                "last_post_at_str": dt.strftime("%Y-%m-%d %H:%M"),
-            }
-        )
-
-    unique_by_url: Dict[str, dict] = {}
-    for thread in threads:
-        if thread["url"] not in unique_by_url:
-            unique_by_url[thread["url"]] = thread
-
-    result = list(unique_by_url.values())
-    result.sort(key=lambda x: x.get("last_post_at_str") or "", reverse=True)
-    return result
+    return parse_external_search_html(resp.text, keyword, threshold)
 
 
 # =========================
