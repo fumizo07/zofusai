@@ -13,7 +13,11 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
-from constants import PERIOD_OPTIONS, get_period_days
+from constants import (
+    AREA_OPTIONS, AREA_BOARD_PREFIXES, BOARD_CATEGORY_OPTIONS, BOARD_MASTER,
+    DEFAULT_AREA, DEFAULT_PERIOD, DEFAULT_BOARD_CATEGORY, DEFAULT_BOARD_ID_BY_CATEGORY,
+    PERIOD_OPTIONS, get_period_days,
+)
 from external_search_parser import parse_external_search_html
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -71,8 +75,7 @@ def _parse_payload(body: bytes) -> dict:
 def create_device_search_router(username: str, password: str) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/api/device/v1/external-search/parse")
-    async def parse_device_search(request: Request):
+    def require_native_auth(request: Request) -> None:
         # Match the configured existing Basic credentials, but fail closed
         # even if the surrounding Web app has authentication disabled.
         if not username or not password:
@@ -94,6 +97,27 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
         # This version is a native-client endpoint, not a browser POST API.
         if "origin" in request.headers:
             raise HTTPException(403, "Browser origin is not permitted")
+
+    @router.get("/api/device/v1/external-search/options")
+    async def device_search_options(request: Request):
+        require_native_auth(request)
+        return JSONResponse({
+            "areas": AREA_OPTIONS,
+            "periods": PERIOD_OPTIONS,
+            "categories": BOARD_CATEGORY_OPTIONS,
+            "boards": BOARD_MASTER,
+            "area_board_prefixes": AREA_BOARD_PREFIXES,
+            "defaults": {
+                "area": DEFAULT_AREA,
+                "period": DEFAULT_PERIOD,
+                "category": DEFAULT_BOARD_CATEGORY,
+                "board_by_category": DEFAULT_BOARD_ID_BY_CATEGORY,
+            },
+        }, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/device/v1/external-search/parse")
+    async def parse_device_search(request: Request):
+        require_native_auth(request)
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise HTTPException(415, "Expected application/json")
         if request.headers.get("content-encoding", "identity").lower() != "identity":
