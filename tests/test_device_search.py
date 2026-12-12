@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,9 +22,9 @@ HTML = (
 )
 
 
-def client_for(user=AUTH[0], password=AUTH[1]):
+def client_for(user=AUTH[0], password=AUTH[1], record_history=None):
     app = FastAPI()
-    app.include_router(create_device_search_router(user, password))
+    app.include_router(create_device_search_router(user, password, record_history=record_history))
     return TestClient(app)
 
 
@@ -35,6 +35,51 @@ def payload(**changes):
 class DeviceSearchTests(unittest.TestCase):
     def setUp(self):
         self.client = client_for()
+
+    def test_history_only_after_successful_parse(self):
+        record = Mock(return_value={"history_saved": True, "history": []})
+        client = client_for(record_history=record)
+        conditions = {"area":"7","period":"all","category":"103","board":"5922","keyword":"テスト"}
+        headers = WEB_HEADERS
+        base = "/api/device/v1/external-search/"
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            preflight = client.post(base+"web-validate", json=conditions, auth=AUTH, headers=headers)
+            self.assertEqual(preflight.json(), {"conditions":conditions})
+            self.assertEqual(client.post(WEB_PATH, json=payload(), auth=AUTH, headers=headers).status_code, 200)
+            record.assert_not_called()
+            result = client.post(base+"web-search", json={**conditions,"html":HTML}, auth=AUTH, headers=headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["results"][0]["title"], "架空テスト")
+        self.assertTrue(result.json()["history_saved"])
+        record.assert_called_once_with(**conditions)
+
+    def test_history_guards_and_failure(self):
+        record = Mock(side_effect=RuntimeError("test failure"))
+        client = client_for(record_history=record)
+        path = "/api/device/v1/external-search/web-search"
+        data = {"area":"7","period":"all","category":"103","board":"5922","keyword":"テスト","html":HTML}
+        for changed in [{"area":"18"},{"category":"136"},{"board":"invalid"},{"period":"bad"},{"keyword":""},{"keyword":"x"*81},{"html":"<html>unknown</html>"}]:
+            self.assertEqual(client.post(path, json={**data,**changed}, auth=AUTH, headers=WEB_HEADERS).status_code, 422)
+        self.assertEqual(client.post(path, json=data, headers=WEB_HEADERS).status_code, 401)
+        self.assertEqual(client.post(path, json=data, auth=AUTH, headers={**WEB_HEADERS,"Origin":"https://evil.invalid"}).status_code, 403)
+        self.assertEqual(self.client.post(path, json=data, auth=AUTH, headers=WEB_HEADERS).status_code, 503)
+        record.assert_not_called()
+        result = client.post(path, json=data, auth=AUTH, headers=WEB_HEADERS)
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(result.json()["history_saved"])
+        self.assertEqual(len(result.json()["results"]), 1)
+        record.assert_called_once()
+
+    def test_validation_is_readonly_and_requires_auth(self):
+        record = Mock()
+        client = client_for(record_history=record)
+        path = "/api/device/v1/external-search/web-validate"
+        conditions = {"area":"7","period":"all","category":"103","board":"5922","keyword":"テスト"}
+        self.assertEqual(client.post(path, json=conditions, headers=WEB_HEADERS).status_code, 401)
+        self.assertEqual(client.post(path, json=conditions, auth=AUTH, headers={**WEB_HEADERS,"Origin":"null"}).status_code, 403)
+        self.assertEqual(client.post(path, json={**conditions,"area":"18"}, auth=AUTH, headers=WEB_HEADERS).status_code, 422)
+        self.assertEqual(client.post(path, json=conditions, auth=AUTH, headers=WEB_HEADERS).status_code, 200)
+        record.assert_not_called()
 
     def test_options_reuse_existing_search_constants(self):
         response = self.client.get(OPTIONS_PATH, auth=AUTH)

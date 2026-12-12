@@ -2,7 +2,7 @@ name: External search offline parser tests
 
 on:
   push:
-    branches: [work/external-search-parser, work/device-search-parse-api, work/device-search-options, work/device-search-web-preview]
+    branches: [work/external-search-parser, work/device-search-parse-api, work/device-search-options, work/device-search-web-preview, work/device-search-history]
   pull_request:
     branches: [feature/update-files]
     paths:
@@ -13,6 +13,8 @@ on:
       - 'routers/external_search.py'
       - 'templates/thread_search.html'
       - 'tests/test_device_search.py'
+      - 'external_search_history.py'
+      - 'tests/test_external_search_history.py'
       - 'services.py'
       - 'utils.py'
       - 'tests/test_external_search_parser.py'
@@ -33,9 +35,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install parser test dependencies only
-        run: python -m pip install beautifulsoup4 markupsafe fastapi httpx
+        run: python -m pip install beautifulsoup4 markupsafe fastapi httpx 'sqlalchemy>=2.0,<2.1'
       - name: Compile and run synthetic offline tests
         run: |
-          python -m py_compile services.py external_search_parser.py utils.py routers/device_search.py main.py constants.py routers/external_search.py
+          python -m py_compile services.py external_search_parser.py utils.py routers/device_search.py main.py constants.py routers/external_search.py external_search_history.py
           python -m unittest discover -s tests -p test_external_search_parser.py -v
           python -m unittest discover -s tests -p test_device_search.py -v
+          python -m unittest discover -s tests -p test_external_search_history.py -v
