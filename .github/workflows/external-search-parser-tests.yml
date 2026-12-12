@@ -2,7 +2,7 @@ name: External search offline parser tests
 
 on:
   push:
-    branches: [work/external-search-parser, work/device-search-parse-api, work/device-search-options]
+    branches: [work/external-search-parser, work/device-search-parse-api, work/device-search-options, work/device-search-web-preview]
   pull_request:
     branches: [feature/update-files]
     paths:
