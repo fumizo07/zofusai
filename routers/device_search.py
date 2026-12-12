@@ -20,6 +20,7 @@ from constants import (
     PERIOD_OPTIONS, get_period_days,
 )
 from external_search_parser import parse_external_search_html
+from ranking_parser import RANKING_URL_TEMPLATE, CACHE_TTL, parse_device_ranking_html
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_KEYWORD_LENGTH = 200
@@ -87,18 +88,41 @@ def _validate_conditions(data) -> dict:
         raise HTTPException(422, "Invalid search conditions")
     area, period, category, board, keyword = (data[k] for k in ("area", "period", "category", "board", "keyword"))
     keyword = keyword.strip()
-    if (not area or not any(a["code"] == area for a in AREA_OPTIONS)
-        or period not in PERIOD_IDS or not category
-        or not any(c["id"] == category for c in BOARD_CATEGORY_OPTIONS)
-        or not board or not (1 <= len(keyword) <= 80)
+    if (period not in PERIOD_IDS or not (1 <= len(keyword) <= 80)
         or any(unicodedata.category(c) in {"Cc", "Cs"} for c in keyword)):
         raise HTTPException(422, "Invalid search conditions")
+    _validate_board(area, category, board)
+    return {"area": area, "period": period, "category": category, "board": board, "keyword": keyword}
+
+
+def _validate_board(area, category, board) -> str:
+    if (not all(isinstance(v, str) and v for v in (area, category, board))
+        or not any(a["code"] == area for a in AREA_OPTIONS)
+        or not any(c["id"] == category for c in BOARD_CATEGORY_OPTIONS)):
+        raise HTTPException(422, "Invalid board conditions")
     selected = next((b for b in BOARD_MASTER.get(category, []) if b["id"] == board), None)
     if selected is None or (category != "122" and not any(
         selected["label"].startswith(p) for p in AREA_BOARD_PREFIXES.get(area, [])
     )):
         raise HTTPException(422, "Invalid region and board combination")
-    return {"area": area, "period": period, "category": category, "board": board, "keyword": keyword}
+    return selected["label"]
+
+
+def _parse_ranking_payload(body: bytes) -> dict:
+    data = _decode_payload(body)
+    if not isinstance(data, dict) or set(data) != {"html", "area", "category", "board"}:
+        raise HTTPException(422, "Expected ranking HTML and board conditions")
+    area, category, board = (data[k] for k in ("area", "category", "board"))
+    label = _validate_board(area, category, board)
+    src_url = RANKING_URL_TEMPLATE.format(acode=area, ctgid=category, bid=board)
+    try:
+        ranking = parse_device_ranking_html(data["html"], src_url)
+    except ValueError:
+        raise HTTPException(422, "Unrecognized or invalid ranking response") from None
+    return {
+        "area": area, "category": category, "board": board, "board_label": label,
+        "source_url": src_url, "ranking": ranking, "cache_ttl_seconds": int(CACHE_TTL.total_seconds()),
+    }
 
 
 def create_device_search_router(username: str, password: str, record_history=None) -> APIRouter:
@@ -224,5 +248,12 @@ def create_device_search_router(username: str, password: str, record_history=Non
             # Do not hide search results or retry an uncertain commit.
             history = {"history_saved": False, "history": None}
         return JSONResponse({**parsed, **history}, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/device/v1/external-search/web-ranking-parse")
+    async def parse_web_ranking(request: Request):
+        # Readonly: supplied HTML only. No requests, history writes or DB access.
+        require_same_origin_preview(request)
+        result = await run_in_threadpool(_parse_ranking_payload, await read_body(request))
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return router
