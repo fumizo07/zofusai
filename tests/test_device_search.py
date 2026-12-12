@@ -1,4 +1,3 @@
-import json
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +6,12 @@ from fastapi.testclient import TestClient
 
 from routers.device_search import MAX_BODY_BYTES, create_device_search_router
 
+from constants import (
+    AREA_OPTIONS, AREA_BOARD_PREFIXES, BOARD_CATEGORY_OPTIONS, BOARD_MASTER,
+    DEFAULT_AREA, DEFAULT_PERIOD, DEFAULT_BOARD_CATEGORY, DEFAULT_BOARD_ID_BY_CATEGORY, PERIOD_OPTIONS,
+)
+
+OPTIONS_PATH = "/api/device/v1/external-search/options"
 PATH = "/api/device/v1/external-search/parse"
 AUTH = ("fixture-user", "fixture-password")
 HTML = (
@@ -28,6 +33,27 @@ def payload(**changes):
 class DeviceSearchTests(unittest.TestCase):
     def setUp(self):
         self.client = client_for()
+
+    def test_options_reuse_existing_search_constants(self):
+        response = self.client.get(OPTIONS_PATH, auth=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), {
+            "areas": AREA_OPTIONS,
+            "periods": PERIOD_OPTIONS,
+            "categories": BOARD_CATEGORY_OPTIONS,
+            "boards": BOARD_MASTER,
+            "area_board_prefixes": AREA_BOARD_PREFIXES,
+            "defaults": {"area": DEFAULT_AREA, "period": DEFAULT_PERIOD,
+                         "category": DEFAULT_BOARD_CATEGORY,
+                         "board_by_category": DEFAULT_BOARD_ID_BY_CATEGORY},
+        })
+
+    def test_options_requires_native_auth(self):
+        self.assertEqual(self.client.get(OPTIONS_PATH).status_code, 401)
+        self.assertEqual(self.client.get(OPTIONS_PATH, auth=("wrong", "wrong")).status_code, 401)
+        self.assertEqual(client_for("", "").get(OPTIONS_PATH).status_code, 503)
+        self.assertEqual(self.client.get(OPTIONS_PATH, auth=AUTH, headers={"Origin": "https://example.invalid"}).status_code, 403)
 
     def test_success_and_no_network(self):
         with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):

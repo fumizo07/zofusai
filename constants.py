@@ -14,6 +14,43 @@ MAX_CACHED_THREADS = 300                # 例：100〜1000で好み調整
 # =========================
 # 外部スレッド検索用 定数
 # =========================
+DEFAULT_AREA = "7"
+DEFAULT_PERIOD = "3m"
+DEFAULT_BOARD_CATEGORY = "103"
+DEFAULT_BOARD_ID_BY_CATEGORY = {
+    "103": "5922", 
+    "136": "1714",
+    "122": "61",
+}
+
+# Shared with the existing external-search screen and native client.
+AREA_BOARD_PREFIXES = {
+    "1": [
+        "北海道",
+        "札幌",
+        "函館"
+    ],
+    "3": [
+        "東京",
+        "西東京",
+        "吉原"
+    ],
+    "5": [
+        "愛知"
+    ],
+    "7": [
+        "大阪"
+    ],
+    "10": [
+        "福岡"
+    ],
+    "18": [
+        "滋賀",
+        "京都",
+        "兵庫"
+    ]
+}
+
 AREA_OPTIONS = [
     {"code": "",   "label": "地域を選択"},
     {"code": "1",  "label": "北海道版"},
