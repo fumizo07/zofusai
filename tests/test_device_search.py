@@ -36,6 +36,39 @@ class DeviceSearchTests(unittest.TestCase):
     def setUp(self):
         self.client = client_for()
 
+    def test_ranking_api_is_readonly_and_reuses_board_master(self):
+        record = Mock()
+        client = client_for(record_history=record)
+        path = "/api/device/v1/external-search/web-ranking-parse"
+        html = '<dl class="brdRanking">' + (
+            '<div class="thr_rankingTab"><dd><a href="/thr_res/id=100/">1 架空 閲覧数 10 レス数 2</a></dd></div>' * 3
+        ) + '</dl>'
+        data = {"html":html,"area":"7","category":"103","board":"5922"}
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            result = client.post(path, json=data, auth=AUTH, headers=WEB_HEADERS)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(result.json()["ranking"]["kyujo"], [{"name":"架空","url":"https://bakusai.com/thr_res/id=100/"}])
+        self.assertEqual(result.json()["board_label"], next(b["label"] for b in BOARD_MASTER["103"] if b["id"] == "5922"))
+        self.assertEqual(result.json()["cache_ttl_seconds"], 1800)
+        record.assert_not_called()
+
+    def test_ranking_api_rejects_invalid_requests(self):
+        record = Mock()
+        client = client_for(record_history=record)
+        path = "/api/device/v1/external-search/web-ranking-parse"
+        html = '<dl class="brdRanking">' + (
+            '<div class="thr_rankingTab"><dd><a href="/thr_res/id=100/">1 架空 閲覧数 10 レス数 2</a></dd></div>' * 3
+        ) + '</dl>'
+        data = {"html":html,"area":"7","category":"103","board":"5922"}
+        self.assertEqual(client.post(path, json=data, headers=WEB_HEADERS).status_code, 401)
+        self.assertEqual(client.post(path, json=data, auth=AUTH, headers={**WEB_HEADERS,"Origin":"https://evil.invalid"}).status_code, 403)
+        self.assertEqual(client.post(path, json=data, auth=AUTH).status_code, 403)
+        for changed in [{"area":"18"},{"board":"wrong"},{"category":[]},{"html":"<html>unknown</html>"},{"html":None},{"url":"https://evil.invalid"}]:
+            self.assertEqual(client.post(path, json={**data,**changed}, auth=AUTH, headers=WEB_HEADERS).status_code, 422)
+        self.assertEqual(client.post(path, content=b"x"*(MAX_BODY_BYTES+1), auth=AUTH, headers={**WEB_HEADERS,"Content-Type":"application/json"}).status_code, 413)
+        record.assert_not_called()
+
     def test_history_only_after_successful_parse(self):
         record = Mock(return_value={"history_saved": True, "history": []})
         client = client_for(record_history=record)
