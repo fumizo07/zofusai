@@ -1,10 +1,11 @@
-"""Authenticated, read-only parser API. No outbound requests or database access."""
+"""Authenticated device search APIs. Only web-search records search history; no outbound requests."""
 from __future__ import annotations
 
 import base64
 import binascii
 import json
 import secrets
+import unicodedata
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -40,11 +41,18 @@ def _valid_result_url(value: str) -> bool:
         return False
 
 
-def _parse_payload(body: bytes) -> dict:
+def _decode_payload(body: bytes):
     try:
-        data = json.loads(body.decode("utf-8"))
+        return json.loads(body.decode("utf-8"))
     except (UnicodeError, ValueError, RecursionError):
         raise HTTPException(400, "Invalid JSON") from None
+
+
+def _parse_payload(body: bytes) -> dict:
+    return _parse_data(_decode_payload(body))
+
+
+def _parse_data(data) -> dict:
     if not isinstance(data, dict) or set(data) != {"html", "keyword", "period"}:
         raise HTTPException(422, "Expected html, keyword and period")
     html, keyword, period = data["html"], data["keyword"], data["period"]
@@ -72,7 +80,28 @@ def _parse_payload(body: bytes) -> dict:
     return {"results": results}
 
 
-def create_device_search_router(username: str, password: str) -> APIRouter:
+def _validate_conditions(data) -> dict:
+    if not isinstance(data, dict) or set(data) != {"area", "period", "category", "board", "keyword"}:
+        raise HTTPException(422, "Expected search conditions")
+    if not all(isinstance(value, str) for value in data.values()):
+        raise HTTPException(422, "Invalid search conditions")
+    area, period, category, board, keyword = (data[k] for k in ("area", "period", "category", "board", "keyword"))
+    keyword = keyword.strip()
+    if (not area or not any(a["code"] == area for a in AREA_OPTIONS)
+        or period not in PERIOD_IDS or not category
+        or not any(c["id"] == category for c in BOARD_CATEGORY_OPTIONS)
+        or not board or not (1 <= len(keyword) <= 80)
+        or any(unicodedata.category(c) in {"Cc", "Cs"} for c in keyword)):
+        raise HTTPException(422, "Invalid search conditions")
+    selected = next((b for b in BOARD_MASTER.get(category, []) if b["id"] == board), None)
+    if selected is None or (category != "122" and not any(
+        selected["label"].startswith(p) for p in AREA_BOARD_PREFIXES.get(area, [])
+    )):
+        raise HTTPException(422, "Invalid region and board combination")
+    return {"area": area, "period": period, "category": category, "board": board, "keyword": keyword}
+
+
+def create_device_search_router(username: str, password: str, record_history=None) -> APIRouter:
     router = APIRouter()
 
     def require_auth(request: Request) -> None:
@@ -131,7 +160,7 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
             },
         }, headers={"Cache-Control": "no-store"})
 
-    async def parse_request(request: Request):
+    async def read_body(request: Request):
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise HTTPException(415, "Expected application/json")
         if request.headers.get("content-encoding", "identity").lower() != "identity":
@@ -151,7 +180,10 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
             if len(body) + len(chunk) > MAX_BODY_BYTES:
                 raise HTTPException(413, "Request too large")
             body.extend(chunk)
-        result = await run_in_threadpool(_parse_payload, bytes(body))
+        return bytes(body)
+
+    async def parse_request(request: Request):
+        result = await run_in_threadpool(_parse_payload, await read_body(request))
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/device/v1/external-search/parse")
@@ -165,5 +197,32 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
         # outbound retrieval, storage, session issuance, or password transfer.
         require_same_origin_preview(request)
         return await parse_request(request)
+
+    @router.post("/api/device/v1/external-search/web-validate")
+    async def validate_web_search(request: Request):
+        require_same_origin_preview(request)
+        conditions = _validate_conditions(_decode_payload(await read_body(request)))
+        return JSONResponse({"conditions": conditions}, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/device/v1/external-search/web-search")
+    async def parse_web_search_and_history(request: Request):
+        require_same_origin_preview(request)
+        if record_history is None:
+            raise HTTPException(503, "Search history is unavailable")
+        data = _decode_payload(await read_body(request))
+        if not isinstance(data, dict) or set(data) != {"html", "area", "period", "category", "board", "keyword"}:
+            raise HTTPException(422, "Expected HTML and search conditions")
+        conditions = _validate_conditions({k: data[k] for k in ("area", "period", "category", "board", "keyword")})
+        parsed = await run_in_threadpool(_parse_data, {
+            "html": data["html"], "keyword": conditions["keyword"], "period": conditions["period"],
+        })
+        # Only a recognized, successfully parsed response records history.
+        # Synthetic/readonly preview and validation never call this callback.
+        try:
+            history = await run_in_threadpool(record_history, **conditions)
+        except Exception:
+            # Do not hide search results or retry an uncertain commit.
+            history = {"history_saved": False, "history": None}
+        return JSONResponse({**parsed, **history}, headers={"Cache-Control": "no-store"})
 
     return router
