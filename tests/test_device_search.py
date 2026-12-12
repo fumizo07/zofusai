@@ -12,6 +12,8 @@ from constants import (
 )
 
 OPTIONS_PATH = "/api/device/v1/external-search/options"
+WEB_PATH = "/api/device/v1/external-search/web-preview"
+WEB_HEADERS = {"Origin": "https://testserver", "X-Personal-Search-Preview": "1", "Sec-Fetch-Site": "same-origin"}
 PATH = "/api/device/v1/external-search/parse"
 AUTH = ("fixture-user", "fixture-password")
 HTML = (
@@ -54,6 +56,54 @@ class DeviceSearchTests(unittest.TestCase):
         self.assertEqual(self.client.get(OPTIONS_PATH, auth=("wrong", "wrong")).status_code, 401)
         self.assertEqual(client_for("", "").get(OPTIONS_PATH).status_code, 503)
         self.assertEqual(self.client.get(OPTIONS_PATH, auth=AUTH, headers={"Origin": "https://example.invalid"}).status_code, 403)
+
+    def test_web_preview_reuses_parser_and_auth(self):
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            response = self.client.post(WEB_PATH, json=payload(), auth=AUTH, headers=WEB_HEADERS)
+        native = self.client.post(PATH, json=payload(), auth=AUTH)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), native.json())
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertNotIn("access-control-allow-origin", response.headers)
+
+    def test_web_preview_requires_auth(self):
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(), headers=WEB_HEADERS).status_code, 401)
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(), headers=WEB_HEADERS, auth=("wrong", "wrong")).status_code, 401)
+        self.assertEqual(client_for("", "").post(WEB_PATH, json=payload(), headers=WEB_HEADERS).status_code, 503)
+
+    def test_web_preview_rejects_other_origins(self):
+        for origin in ["https://evil.invalid", "http://testserver", "https://testserver.evil.invalid",
+                       "https://testserver:444", "null", "https://testserver/"]:
+            with self.subTest(origin=origin):
+                response = self.client.post(WEB_PATH, json=payload(), auth=AUTH,
+                                            headers={**WEB_HEADERS, "Origin": origin})
+                self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(), auth=AUTH,
+                         headers={"X-Personal-Search-Preview": "1"}).status_code, 403)
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(), auth=AUTH,
+                         headers={"Origin": "https://testserver"}).status_code, 403)
+        for site in ["cross-site", "same-site", "none"]:
+            self.assertEqual(self.client.post(WEB_PATH, json=payload(), auth=AUTH,
+                             headers={**WEB_HEADERS, "Sec-Fetch-Site": site}).status_code, 403)
+        # Do not accept an untrusted forwarded host in place of Host.
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(), auth=AUTH,
+                         headers={**WEB_HEADERS, "Origin": "https://evil.invalid",
+                                  "X-Forwarded-Host": "evil.invalid"}).status_code, 403)
+
+    def test_web_preview_supports_older_webview_without_fetch_metadata(self):
+        response = self.client.post(WEB_PATH, json=payload(), auth=AUTH,
+                                    headers={"Origin": "https://testserver", "X-Personal-Search-Preview": "1"})
+        self.assertEqual(response.status_code, 200)
+
+    def test_web_preview_keeps_payload_guards(self):
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(html="<html>unknown</html>"),
+                         auth=AUTH, headers=WEB_HEADERS).status_code, 422)
+        self.assertEqual(self.client.post(WEB_PATH, json=payload(period="invalid"),
+                         auth=AUTH, headers=WEB_HEADERS).status_code, 422)
+        self.assertEqual(self.client.post(WEB_PATH, content="x" * (MAX_BODY_BYTES + 1),
+                         auth=AUTH, headers={**WEB_HEADERS, "Content-Type": "application/json"}).status_code, 413)
+        self.assertEqual(self.client.post(WEB_PATH, content="x", auth=AUTH,
+                         headers=WEB_HEADERS).status_code, 415)
 
     def test_success_and_no_network(self):
         with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
