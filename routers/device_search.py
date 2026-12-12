@@ -21,6 +21,7 @@ from constants import (
 )
 from external_search_parser import parse_external_search_html
 from ranking_parser import RANKING_URL_TEMPLATE, CACHE_TTL, parse_device_ranking_html
+from thread_post_parser import parse_device_thread_page
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_KEYWORD_LENGTH = 200
@@ -255,5 +256,20 @@ def create_device_search_router(username: str, password: str, record_history=Non
         require_same_origin_preview(request)
         result = await run_in_threadpool(_parse_ranking_payload, await read_body(request))
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/device/v1/threads/web-page-parse")
+    async def parse_web_thread_page(request: Request):
+        require_same_origin_preview(request)
+        data = _decode_payload(await read_body(request))
+        if not isinstance(data, dict) or set(data) != {"html", "url"}:
+            raise HTTPException(422, "Expected thread HTML and source URL")
+        try:
+            result = await run_in_threadpool(parse_device_thread_page, data["html"], data["url"])
+        except ValueError:
+            raise HTTPException(422, "Unrecognized or invalid thread response") from None
+        response = JSONResponse(result, headers={"Cache-Control": "no-store"})
+        if len(response.body) > MAX_BODY_BYTES:
+            raise HTTPException(413, "Parsed response too large")
+        return response
 
     return router
