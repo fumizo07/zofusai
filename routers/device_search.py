@@ -75,7 +75,7 @@ def _parse_payload(body: bytes) -> dict:
 def create_device_search_router(username: str, password: str) -> APIRouter:
     router = APIRouter()
 
-    def require_native_auth(request: Request) -> None:
+    def require_auth(request: Request) -> None:
         # Match the configured existing Basic credentials, but fail closed
         # even if the surrounding Web app has authentication disabled.
         if not username or not password:
@@ -94,9 +94,25 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
             user_ok = pwd_ok = False
         if not (user_ok and pwd_ok):
             raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Basic"})
-        # This version is a native-client endpoint, not a browser POST API.
+    def require_native_auth(request: Request) -> None:
+        require_auth(request)
+        # Existing native API keeps its original browser-origin rejection.
         if "origin" in request.headers:
             raise HTTPException(403, "Browser origin is not permitted")
+
+    def require_same_origin_preview(request: Request) -> None:
+        require_auth(request)
+        # Render may terminate TLS before forwarding to the app. Compare the
+        # browser-controlled Origin with the actual request Host, not an
+        # arbitrary client-supplied forwarded-host header.
+        expected = f"https://{request.url.netloc}"
+        if request.headers.get("origin") != expected:
+            raise HTTPException(403, "Same HTTPS origin required")
+        if request.headers.get("x-personal-search-preview") != "1":
+            raise HTTPException(403, "Preview request header required")
+        # Older WebViews may omit Fetch Metadata. If supplied, require same-origin.
+        if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+            raise HTTPException(403, "Cross-origin preview is not permitted")
 
     @router.get("/api/device/v1/external-search/options")
     async def device_search_options(request: Request):
@@ -115,9 +131,7 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
             },
         }, headers={"Cache-Control": "no-store"})
 
-    @router.post("/api/device/v1/external-search/parse")
-    async def parse_device_search(request: Request):
-        require_native_auth(request)
+    async def parse_request(request: Request):
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise HTTPException(415, "Expected application/json")
         if request.headers.get("content-encoding", "identity").lower() != "identity":
@@ -139,5 +153,17 @@ def create_device_search_router(username: str, password: str) -> APIRouter:
             body.extend(chunk)
         result = await run_in_threadpool(_parse_payload, bytes(body))
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/device/v1/external-search/parse")
+    async def parse_device_search(request: Request):
+        require_native_auth(request)
+        return await parse_request(request)
+
+    @router.post("/api/device/v1/external-search/web-preview")
+    async def parse_web_preview(request: Request):
+        # Separate, authenticated same-origin browser endpoint. No CORS,
+        # outbound retrieval, storage, session issuance, or password transfer.
+        require_same_origin_preview(request)
+        return await parse_request(request)
 
     return router
