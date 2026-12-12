@@ -11,6 +11,11 @@ from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+from thread_post_parser import (
+    ScrapedPost, anchor_pattern, extract_anchors, parse_int_from_text,
+    _parse_post_no_candidate, _extract_post_no, _looks_like_response_container,
+    _select_response_elements, _find_body_tag, _parse_posts_from_soup,
+)
 
 
 class ScrapingError(Exception):
@@ -19,41 +24,14 @@ class ScrapingError(Exception):
 
 
 @dataclass
-class ScrapedPost:
-    post_no: Optional[int]
-    posted_at: Optional[str]
-    body: str
-    anchors: List[int]
-
-
-@dataclass
 class PageFetchResult:
     posts: List[ScrapedPost]
     final_url: str
 
 
-anchor_pattern = re.compile(r">>(\d+)")
-
 # Renderのプロセス起動後、各スレッドで一度だけ全ページ補修を行う。
 # 再起動後に再度補修されてもUPSERTなので既存キャッシュは壊れない。
 _REPAIRED_THREAD_URLS: set[str] = set()
-
-
-def extract_anchors(text: str) -> List[int]:
-    """本文中の >>123 のようなアンカーを整数リストで返す。"""
-    nums = [int(match.group(1)) for match in anchor_pattern.finditer(text)]
-    return sorted(set(nums))
-
-
-def parse_int_from_text(text: str) -> Optional[int]:
-    """'#55' や 'res55_block' のような文字列から整数を取り出す。"""
-    match = re.search(r"(\d+)", text or "")
-    if not match:
-        return None
-    try:
-        return int(match.group(1))
-    except ValueError:
-        return None
 
 
 def _strip_page_segment(url: str) -> str:
@@ -156,170 +134,6 @@ def get_thread_title(url: str) -> Optional[str]:
         if title:
             return title
     return None
-
-
-def _parse_post_no_candidate(value: Optional[str]) -> Optional[int]:
-    """レス番号候補から、無関係な数字を避けながら番号を取り出す。"""
-    value = (value or "").strip()
-    if not value:
-        return None
-
-    patterns = (
-        r"(?:^|[#_\-/])(?:res|rrid|no)?[=_-]?(\d+)(?:$|[_\-/])",
-        r"(?:rrid|resno|res_no|post_no|data-no)[=/=_-]?(\d+)",
-        r"^#?\s*(\d+)\s*$",
-    )
-    for pattern in patterns:
-        match = re.search(pattern, value, re.IGNORECASE)
-        if match:
-            try:
-                return int(match.group(1))
-            except (TypeError, ValueError):
-                continue
-    return None
-
-
-def _extract_post_no(element) -> Optional[int]:
-    """HTML表現の揺れを考慮してレス番号を取得する。"""
-    selectors = (
-        "span.resnumb a",
-        "span.resnumb",
-        "a.resnumb",
-        "[data-res-no]",
-        "[data-resno]",
-        "[data-post-no]",
-        "[data-no]",
-    )
-
-    for selector in selectors:
-        node = element.select_one(selector)
-        if not node:
-            continue
-
-        for attr in ("data-res-no", "data-resno", "data-post-no", "data-no", "id", "href"):
-            post_no = _parse_post_no_candidate(node.get(attr))
-            if post_no is not None:
-                return post_no
-
-        post_no = _parse_post_no_candidate(node.get_text(" ", strip=True))
-        if post_no is not None:
-            return post_no
-
-    for attr in ("data-res-no", "data-resno", "data-post-no", "data-no", "id"):
-        post_no = _parse_post_no_candidate(element.get(attr))
-        if post_no is not None:
-            return post_no
-
-    for link in element.select("a[href]"):
-        href = link.get("href") or ""
-        match = re.search(r"(?:^|/)rrid=(\d+)(?:/|$)", href)
-        if match:
-            try:
-                return int(match.group(1))
-            except ValueError:
-                pass
-    return None
-
-
-def _looks_like_response_container(tag) -> bool:
-    if not getattr(tag, "name", None):
-        return False
-    if tag.name in ("article", "li"):
-        return True
-
-    tag_id = (tag.get("id") or "").lower()
-    classes = " ".join(tag.get("class") or []).lower()
-    marker = f"{tag_id} {classes}"
-    return any(word in marker for word in ("res_block", "res_list_article", "article", "response"))
-
-
-def _select_response_elements(soup: BeautifulSoup):
-    """既知セレクタに加え、本文要素から親レス要素を逆引きする。"""
-    selectors = (
-        "dl#res_list div.article.res_list_article",
-        "ul#res_list li.res_block",
-        "#res_list div.res_list_article",
-        "#res_list article.res_list_article",
-        "#res_list li.res_block",
-    )
-    for selector in selectors:
-        elements = soup.select(selector)
-        if elements:
-            return elements
-
-    fallback = []
-    seen = set()
-    for body in soup.select("div.resbody, [itemprop='commentText'], dd.body"):
-        container = None
-        for parent in body.parents:
-            if getattr(parent, "name", None) in ("body", "html"):
-                break
-            if _looks_like_response_container(parent):
-                container = parent
-                break
-        if container is None:
-            container = body.parent or body
-
-        marker = id(container)
-        if marker not in seen:
-            seen.add(marker)
-            fallback.append(container)
-    return fallback
-
-
-def _find_body_tag(element):
-    classes = element.get("class") or []
-    if element.name == "div" and "resbody" in classes:
-        return element
-    if element.get("itemprop") == "commentText":
-        return element
-    if element.name == "dd" and "body" in classes:
-        nested = element.select_one("div.resbody, [itemprop='commentText']")
-        return nested or element
-
-    for selector in (
-        "dd.body > div.resbody",
-        "div.resbody",
-        "[itemprop='commentText']",
-        "dd.body",
-    ):
-        body_tag = element.select_one(selector)
-        if body_tag is not None:
-            return body_tag
-    return None
-
-
-def _parse_posts_from_soup(soup: BeautifulSoup) -> List[ScrapedPost]:
-    posts: List[ScrapedPost] = []
-    for element in _select_response_elements(soup):
-        post_no = _extract_post_no(element)
-
-        time_tag = element.select_one("span[itemprop='commentTime']")
-        if time_tag is None:
-            time_tag = element.select_one("time")
-        if time_tag is None:
-            time_tag = element.select_one(".resdate, .res_date")
-        posted_at = time_tag.get_text(" ", strip=True) if time_tag else None
-
-        body_tag = _find_body_tag(element)
-        if body_tag is None:
-            continue
-
-        raw_text = body_tag.get_text(separator="\n", strip=True)
-        lines = [line.strip() for line in raw_text.splitlines()]
-        body_text = "\n".join(line for line in lines if line)
-        if not body_text:
-            continue
-
-        posts.append(
-            ScrapedPost(
-                post_no=post_no,
-                posted_at=posted_at,
-                body=body_text,
-                anchors=extract_anchors(body_text),
-            )
-        )
-    return posts
 
 
 def _fetch_single_page(session: requests.Session, url: str, headers: dict) -> PageFetchResult:

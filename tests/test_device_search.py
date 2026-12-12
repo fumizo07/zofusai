@@ -36,6 +36,32 @@ class DeviceSearchTests(unittest.TestCase):
     def setUp(self):
         self.client = client_for()
 
+    def test_thread_page_parse_is_readonly(self):
+        record = Mock()
+        client = client_for(record_history=record)
+        path = "/api/device/v1/threads/web-page-parse"
+        url = "https://bakusai.com/thr_res/acode=7/ctgid=103/bid=5922/tid=123456/p=1/"
+        html = '<html><title>架空</title><article><span class="resnumb">#3</span><time>2026/12/12 12:34</time><div class="resbody">架空 &gt;&gt;1</div></article></html>'
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            response = client.post(path, json={"url":url,"html":html}, auth=AUTH, headers=WEB_HEADERS)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), {"source_url":url,"title":"架空","posts":[{"post_no":3,"posted_at":"2026/12/12 12:34","body":"架空 >>1","anchors":[1]}]})
+        record.assert_not_called()
+
+    def test_thread_page_parse_rejects_invalid_requests(self):
+        record = Mock()
+        client = client_for(record_history=record)
+        path = "/api/device/v1/threads/web-page-parse"
+        data = {"url":"https://bakusai.com/thr_res/tid=123456/p=1/","html":'<article><div class="resbody">架空</div></article>'}
+        self.assertEqual(client.post(path, json=data, headers=WEB_HEADERS).status_code, 401)
+        self.assertEqual(client.post(path, json=data, auth=AUTH, headers={**WEB_HEADERS,"Origin":"https://evil.invalid"}).status_code, 403)
+        self.assertEqual(client.post(path, json=data, auth=AUTH).status_code, 403)
+        for change in ({"url":"https://evil.invalid/thr_res/tid=1/"},{"html":"<html>unknown</html>"},{"html":None},{"url":[]},{"page":2}):
+            self.assertEqual(client.post(path, json={**data,**change}, auth=AUTH, headers=WEB_HEADERS).status_code, 422)
+        self.assertEqual(client.post(path, content=b"x"*(MAX_BODY_BYTES+1), auth=AUTH, headers={**WEB_HEADERS,"Content-Type":"application/json"}).status_code, 413)
+        record.assert_not_called()
+
     def test_ranking_api_is_readonly_and_reuses_board_master(self):
         record = Mock()
         client = client_for(record_history=record)
