@@ -223,7 +223,7 @@ def validate_device_thread_url(value: str) -> str:
 
 
 def _find_next_page_link(soup: BeautifulSoup, source_url: str) -> Optional[str]:
-    """Return only an observed exact same-thread next-page link.
+    """Return only an observed, validated same-thread next-page link.
 
     No URL resolution of arbitrary relative paths, canonical-ID guessing,
     external requests, or claim of completeness when no link is found.
@@ -241,8 +241,29 @@ def _find_next_page_link(soup: BeautifulSoup, source_url: str) -> Optional[str]:
     # tp is opaque: preserve the actual numeric suffix, never invent it.
     # Once present, it must remain unchanged in subsequent links.
     suffix = re.escape(f"tp={tp}/") if tp is not None else r"(?:tp=[0-9]{1,12}/)?"
-    absolute = re.compile(re.escape(expected) + suffix)
-    relative = re.compile(re.escape(target.path) + suffix)
+    absolute_patterns = [re.escape(expected) + suffix]
+    relative_patterns = [re.escape(target.path) + suffix]
+    # Only the initial p=1 -> p=2 transition may use the observed
+    # thr_res pagination family without ttgid. The four primary IDs
+    # and origin must be identical. Do not guess a tp value or fetch
+    # a constructed URL; these patterns only compare literal hrefs.
+    if page == 1:
+        initial = re.fullmatch(
+            r"/(?:thr_res|thr_res_show)/"
+            r"(acode=[0-9]{1,12}/ctgid=[0-9]{1,12}/bid=[0-9]{1,12}/tid=[0-9]{1,20}/)"
+            r"(?:ttgid=[0-9]{1,20}/)?p=1/",
+            urlsplit(source_url).path,
+        )
+        if initial:
+            alias_path = "/thr_res/" + initial.group(1) + "p=2/"
+            if alias_path != target.path:
+                alias_suffix = r"tp=[0-9]{1,12}/"
+                relative_patterns.append(re.escape(alias_path) + alias_suffix)
+                absolute_patterns.append(
+                    re.escape(f"{target.scheme}://{target.netloc}{alias_path}") + alias_suffix
+                )
+    absolute = re.compile("(?:" + "|".join(absolute_patterns) + ")")
+    relative = re.compile("(?:" + "|".join(relative_patterns) + ")")
     candidates = set()
     for node in soup.select("a[href], link[rel='next'][href]"):
         href = node.get("href")

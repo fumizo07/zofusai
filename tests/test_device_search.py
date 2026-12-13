@@ -56,6 +56,9 @@ class DeviceSearchTests(unittest.TestCase):
         base = "https://bakusai.com/thr_res/acode=7/ctgid=103/bid=5922/tid=123456/"
         from urllib.parse import urlsplit
         for url, next_url in ((base+"p=1/", base+"p=2/tp=7/"),
+                              (base+"ttgid=42/p=1/", base+"p=2/tp=7/"),
+                              (base.replace("/thr_res/", "/thr_res_show/")+"p=1/", base+"p=2/tp=7/"),
+                              (base.replace("/thr_res/", "/thr_res_show/")+"ttgid=42/p=1/", base+"p=2/tp=7/"),
                               (base+"p=2/tp=7/", base+"p=3/tp=7/")):
             html = '<article><span class="resnumb">#3</span><div class="resbody">架空</div></article>'
             html += f'<a href="{urlsplit(next_url).path}">next</a>'
