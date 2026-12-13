@@ -59,7 +59,9 @@ class DeviceSearchTests(unittest.TestCase):
                               (base+"ttgid=42/p=1/", base+"p=2/tp=7/"),
                               (base.replace("/thr_res/", "/thr_res_show/")+"p=1/", base+"p=2/tp=7/"),
                               (base.replace("/thr_res/", "/thr_res_show/")+"ttgid=42/p=1/", base+"p=2/tp=7/"),
-                              (base+"p=2/tp=7/", base+"p=3/tp=7/")):
+                              (base+"p=2/tp=7/", base+"p=3/tp=7/"),
+                              (base+"ttgid=42/p=2/", base+"p=3/tp=7/"),
+                              (base+"ttgid=42/p=19/", base+"p=20/tp=7/")):
             html = '<article><span class="resnumb">#3</span><div class="resbody">架空</div></article>'
             html += f'<a href="{urlsplit(next_url).path}">next</a>'
             with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
