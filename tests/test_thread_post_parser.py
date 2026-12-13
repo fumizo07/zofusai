@@ -91,3 +91,48 @@ class ThreadPostParserTests(unittest.TestCase):
         self.assertIsNone(parse_device_thread_page(ambiguous, URL)["next_page_url"])
         last = second.replace("p=2", "p=20")
         self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{last.replace("p=20", "p=21")}">21</a>', last)["next_page_url"])
+
+
+    def test_initial_pagination_alias_preserves_primary_ids_and_literal_link(self):
+        from urllib.parse import urlsplit
+        primary = URL.replace("ttgid=42/", "").replace("p=1/", "")
+        second = primary + "p=2/tp=7/"
+        third = primary + "p=3/tp=7/"
+        sources = (
+            URL,
+            URL.replace("ttgid=42/", "").replace("/thr_res/", "/thr_res_show/"),
+            URL.replace("/thr_res/", "/thr_res_show/"),
+        )
+        for source in sources:
+            for link in (second, urlsplit(second).path):
+                with self.subTest(source=source, link=link):
+                    result = parse_device_thread_page(HTML + f'<a href="{link}">next</a>' * 3, source)
+                    self.assertEqual(result["source_url"], source)
+                    self.assertEqual(result["next_page_url"], second)
+            for invalid in (
+                second.replace("acode=7/", "acode=8/"),
+                second.replace("ctgid=103/", "ctgid=104/"),
+                second.replace("bid=5922/", "bid=5923/"),
+                second.replace("tid=123456/", "tid=123457/"),
+                second.replace("bakusai.com", "www.bakusai.com"),
+                second.replace("p=2/", "ttgid=43/p=2/"),
+                second.replace("tp=7/", ""),
+                second.replace("p=2/", "p=3/"),
+                second + "?x=1", second + "#x", second + "rcp=1/",
+                "//bakusai.com" + urlsplit(second).path,
+            ):
+                with self.subTest(source=source, invalid=invalid):
+                    self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{invalid}">next</a>', source)["next_page_url"])
+            # Exact-base and alias candidates are still ambiguous.
+            exact = source.replace("p=1/", "p=2/tp=7/")
+            self.assertIsNone(parse_device_thread_page(
+                HTML + f'<a href="{exact}">next</a><a href="{second}">next</a>', source
+            )["next_page_url"])
+        self.assertEqual(parse_device_thread_page(HTML + f'<a href="{third}">next</a>', second)["next_page_url"], third)
+        self.assertIsNone(parse_device_thread_page(
+            HTML + f'<a href="{third}">next</a>', URL.replace("p=1/", "p=2/tp=7/")
+        )["next_page_url"])
+        self.assertIsNone(parse_device_thread_page(
+            HTML + '<a href="/thr_res/tid=123456/p=2/tp=7/">next</a>',
+            "https://bakusai.com/thr_res/tid=123456/ttgid=42/p=1/"
+        )["next_page_url"])
