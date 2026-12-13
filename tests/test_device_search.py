@@ -49,6 +49,24 @@ class DeviceSearchTests(unittest.TestCase):
         self.assertEqual(response.json(), {"source_url":url,"title":"架空","posts":[{"post_no":3,"posted_at":"2026/12/12 12:34","body":"架空 >>1","anchors":[1]}],"next_page_url":None})
         record.assert_not_called()
 
+    def test_thread_page_parse_tp_links_readonly(self):
+        record = Mock()
+        client = client_for(record_history=record)
+        path = "/api/device/v1/threads/web-page-parse"
+        base = "https://bakusai.com/thr_res/acode=7/ctgid=103/bid=5922/tid=123456/"
+        from urllib.parse import urlsplit
+        for url, next_url in ((base+"p=1/", base+"p=2/tp=7/"),
+                              (base+"p=2/tp=7/", base+"p=3/tp=7/")):
+            html = '<article><span class="resnumb">#3</span><div class="resbody">架空</div></article>'
+            html += f'<a href="{urlsplit(next_url).path}">next</a>'
+            with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+                response = client.post(path, json={"url":url,"html":html}, auth=AUTH, headers=WEB_HEADERS)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["source_url"], url)
+            self.assertEqual(response.json()["next_page_url"], next_url)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+        record.assert_not_called()
+
     def test_thread_page_parse_rejects_invalid_requests(self):
         record = Mock()
         client = client_for(record_history=record)

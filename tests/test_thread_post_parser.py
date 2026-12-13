@@ -64,3 +64,30 @@ class ThreadPostParserTests(unittest.TestCase):
         last = URL.replace("/p=1/", "/p=20/")
         self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{last.replace("/p=20/", "/p=21/")}">21</a>', last)["next_page_url"])
         self.assertIsNone(parse_device_thread_page(HTML, URL.replace("p=1/", ""))["next_page_url"])
+
+
+    def test_tp_next_page_preserves_observed_value(self):
+        from urllib.parse import urlsplit
+        second = URL.replace("p=1/", "p=2/tp=7/")
+        third = URL.replace("p=1/", "p=3/tp=7/")
+        for link in (second, urlsplit(second).path):
+            html = HTML + f'<a href="{link}">2</a>' * 3
+            self.assertEqual(parse_device_thread_page(html, URL)["next_page_url"], second)
+        self.assertEqual(validate_device_thread_url(second), second)
+        self.assertEqual(parse_device_thread_page(HTML + f'<a href="{third}">3</a>', second)["next_page_url"], third)
+        for invalid in (third.replace("tp=7", "tp=8"), third.replace("tp=7/", ""),
+                        third.replace("tid=123456", "tid=123457"),
+                        third.replace("ttgid=42", "ttgid=43"),
+                        third.replace("bakusai.com", "www.bakusai.com"),
+                        third + "?x=1", third + "#x", third + "rcp=1/",
+                        third.replace("tp=7", "tp=abc"), third.replace("p=3", "p=4")):
+            self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{invalid}">next</a>', second)["next_page_url"])
+        for invalid in (URL + "tp=7/", second + "rcp=1/", second.replace("tp=7", "tp=abc"),
+                        second.replace("tp=7", "tp=1234567890123"), second.replace("p=2", "p=21")):
+            with self.assertRaises(ValueError):
+                validate_device_thread_url(invalid)
+        # Repeated identical links are fine; distinct tp values are ambiguous.
+        ambiguous = HTML + f'<a href="{second}">2</a><a href="{second.replace("tp=7", "tp=8")}">2</a>'
+        self.assertIsNone(parse_device_thread_page(ambiguous, URL)["next_page_url"])
+        last = second.replace("p=2", "p=20")
+        self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{last.replace("p=20", "p=21")}">21</a>', last)["next_page_url"])
