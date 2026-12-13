@@ -200,7 +200,8 @@ def _parse_posts_from_soup(soup: BeautifulSoup) -> List[ScrapedPost]:
 _THREAD_PATH = re.compile(
     r"/(?:thr_res|thr_res_show)/(?:acode=[0-9]{1,12}/)?"
     r"(?:ctgid=[0-9]{1,12}/)?(?:bid=[0-9]{1,12}/)?"
-    r"tid=[0-9]{1,20}/(?:ttgid=[0-9]{1,20}/)?(?:p=(?:[1-9]|1[0-9]|20)/)?"
+    r"tid=[0-9]{1,20}/(?:ttgid=[0-9]{1,20}/)?"
+    r"(?:p=1/|p=(?:[2-9]|1[0-9]|20)/(?:tp=[0-9]{1,12}/)?)?"
 )
 MAX_PAGE_POSTS = 500
 MAX_INTEGER = 2147483647
@@ -227,21 +228,41 @@ def _find_next_page_link(soup: BeautifulSoup, source_url: str) -> Optional[str]:
     No URL resolution of arbitrary relative paths, canonical-ID guessing,
     external requests, or claim of completeness when no link is found.
     """
-    current = re.search(r"/p=([0-9]+)/$", source_url)
+    current = re.search(r"/p=([0-9]+)/(?:tp=([0-9]{1,12})/)?$", source_url)
     if current is None:
         return None
     page = int(current.group(1))
     if page >= 20:
         return None
+    tp = current.group(2)
     expected = source_url[:current.start()] + f"/p={page + 1}/"
     target = urlsplit(expected)
-    # Only accept exact absolute or root-relative links, not a URL derived
-    # from a different thread, host, path, query or canonical identifier.
+    # Only observed exact absolute or root-relative links are considered.
+    # tp is opaque: preserve the actual numeric suffix, never invent it.
+    # Once present, it must remain unchanged in subsequent links.
+    suffix = re.escape(f"tp={tp}/") if tp is not None else r"(?:tp=[0-9]{1,12}/)?"
+    absolute = re.compile(re.escape(expected) + suffix)
+    relative = re.compile(re.escape(target.path) + suffix)
+    candidates = set()
     for node in soup.select("a[href], link[rel='next'][href]"):
         href = node.get("href")
-        if href == expected or href == target.path:
-            return expected
-    return None
+        if not isinstance(href, str) or len(href) > 512:
+            continue
+        if absolute.fullmatch(href):
+            candidate = href
+        elif relative.fullmatch(href):
+            candidate = f"{target.scheme}://{target.netloc}{href}"
+        else:
+            continue
+        try:
+            validate_device_thread_url(candidate)
+        except ValueError:
+            continue
+        candidates.add(candidate)
+        # Distinct eligible URLs are ambiguous; do not choose by order.
+        if len(candidates) > 1:
+            return None
+    return next(iter(candidates), None)
 
 
 def parse_device_thread_page(html: str, source_url: str) -> dict:
