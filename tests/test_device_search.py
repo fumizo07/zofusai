@@ -46,7 +46,7 @@ class DeviceSearchTests(unittest.TestCase):
             response = client.post(path, json={"url":url,"html":html}, auth=AUTH, headers=WEB_HEADERS)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
-        self.assertEqual(response.json(), {"source_url":url,"title":"架空","posts":[{"post_no":3,"posted_at":"2026/12/12 12:34","body":"架空 >>1","anchors":[1]}]})
+        self.assertEqual(response.json(), {"source_url":url,"title":"架空","posts":[{"post_no":3,"posted_at":"2026/12/12 12:34","body":"架空 >>1","anchors":[1]}],"next_page_url":None})
         record.assert_not_called()
 
     def test_thread_page_parse_rejects_invalid_requests(self):
