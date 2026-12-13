@@ -39,4 +39,28 @@ class ThreadPostParserTests(unittest.TestCase):
                     parse_device_thread_page(html, URL)
 
     def test_no_completion_claim(self):
-        self.assertEqual(set(parse_device_thread_page(HTML, URL)), {"source_url", "title", "posts"})
+        result = parse_device_thread_page(HTML, URL)
+        self.assertEqual(set(result), {"source_url", "title", "posts", "next_page_url"})
+        self.assertIsNone(result["next_page_url"])
+
+    def test_only_observed_exact_next_page_link(self):
+        from urllib.parse import urlsplit
+        expected = URL.replace("/p=1/", "/p=2/")
+        for link in (expected, urlsplit(expected).path):
+            html = HTML + f'<a href="{link}">2</a>'
+            self.assertEqual(parse_device_thread_page(html, URL)["next_page_url"], expected)
+        for link in (
+            expected.replace("tid=123456", "tid=123457"),
+            expected.replace("ttgid=42", "ttgid=43"),
+            expected.replace("bakusai.com", "www.bakusai.com"),
+            expected.replace("bakusai.com", "evil.invalid"),
+            expected.replace("/p=2/", "/p=3/"),
+            expected + "?x=1", expected + "#x",
+            "//bakusai.com" + urlsplit(expected).path,
+            "../p=2/", expected.replace("https:", "http:"),
+        ):
+            with self.subTest(link=link):
+                self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{link}">2</a>', URL)["next_page_url"])
+        last = URL.replace("/p=1/", "/p=20/")
+        self.assertIsNone(parse_device_thread_page(HTML + f'<a href="{last.replace("/p=20/", "/p=21/")}">21</a>', last)["next_page_url"])
+        self.assertIsNone(parse_device_thread_page(HTML, URL.replace("p=1/", ""))["next_page_url"])

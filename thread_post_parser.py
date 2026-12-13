@@ -221,6 +221,29 @@ def validate_device_thread_url(value: str) -> str:
     return value
 
 
+def _find_next_page_link(soup: BeautifulSoup, source_url: str) -> Optional[str]:
+    """Return only an observed exact same-thread next-page link.
+
+    No URL resolution of arbitrary relative paths, canonical-ID guessing,
+    external requests, or claim of completeness when no link is found.
+    """
+    current = re.search(r"/p=([0-9]+)/$", source_url)
+    if current is None:
+        return None
+    page = int(current.group(1))
+    if page >= 20:
+        return None
+    expected = source_url[:current.start()] + f"/p={page + 1}/"
+    target = urlsplit(expected)
+    # Only accept exact absolute or root-relative links, not a URL derived
+    # from a different thread, host, path, query or canonical identifier.
+    for node in soup.select("a[href], link[rel='next'][href]"):
+        href = node.get("href")
+        if href == expected or href == target.path:
+            return expected
+    return None
+
+
 def parse_device_thread_page(html: str, source_url: str) -> dict:
     """Parse ONE supplied page only. URL validation is not proof of provenance."""
     source_url = validate_device_thread_url(source_url)
@@ -251,4 +274,5 @@ def parse_device_thread_page(html: str, source_url: str) -> dict:
             title = h1.get_text(strip=True)
     if len(title) > 2000:
         raise ValueError("Invalid title length")
-    return {"source_url": source_url, "title": title, "posts": [asdict(post) for post in posts]}
+    return {"source_url": source_url, "title": title, "posts": [asdict(post) for post in posts],
+            "next_page_url": _find_next_page_link(soup, source_url)}
