@@ -243,19 +243,21 @@ def _find_next_page_link(soup: BeautifulSoup, source_url: str) -> Optional[str]:
     suffix = re.escape(f"tp={tp}/") if tp is not None else r"(?:tp=[0-9]{1,12}/)?"
     absolute_patterns = [re.escape(expected) + suffix]
     relative_patterns = [re.escape(target.path) + suffix]
-    # Only the initial p=1 -> p=2 transition may use the observed
-    # thr_res pagination family without ttgid. The four primary IDs
-    # and origin must be identical. Do not guess a tp value or fetch
-    # a constructed URL; these patterns only compare literal hrefs.
-    if page == 1:
-        initial = re.fullmatch(
-            r"/(?:thr_res|thr_res_show)/"
+    # The observed pagination family omits ttgid and supplies tp.
+    # Later transitions require a canonical thr_res source with ttgid
+    # and no tp; the first transition retains its existing rules.
+    # Compare literal hrefs only. Do not request or guess URLs.
+    if tp is None:
+        route = r"(?:thr_res|thr_res_show)" if page == 1 else "thr_res"
+        canonical_id = r"(?:ttgid=[0-9]{1,20}/)?" if page == 1 else r"ttgid=[0-9]{1,20}/"
+        source_match = re.fullmatch(
+            r"/" + route + r"/"
             r"(acode=[0-9]{1,12}/ctgid=[0-9]{1,12}/bid=[0-9]{1,12}/tid=[0-9]{1,20}/)"
-            r"(?:ttgid=[0-9]{1,20}/)?p=1/",
+            + canonical_id + f"p={page}/",
             urlsplit(source_url).path,
         )
-        if initial:
-            alias_path = "/thr_res/" + initial.group(1) + "p=2/"
+        if source_match:
+            alias_path = "/thr_res/" + source_match.group(1) + f"p={page + 1}/"
             if alias_path != target.path:
                 alias_suffix = r"tp=[0-9]{1,12}/"
                 relative_patterns.append(re.escape(alias_path) + alias_suffix)

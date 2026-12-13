@@ -136,3 +136,44 @@ class ThreadPostParserTests(unittest.TestCase):
             HTML + '<a href="/thr_res/tid=123456/p=2/tp=7/">next</a>',
             "https://bakusai.com/thr_res/tid=123456/ttgid=42/p=1/"
         )["next_page_url"])
+
+
+    def test_recurring_canonical_page_aliases_through_page_limit(self):
+        from urllib.parse import urlsplit
+        primary = URL.replace("ttgid=42/", "").replace("p=1/", "")
+        for page in range(2, 20):
+            source = primary + f"ttgid=42/p={page}/"
+            next_url = primary + f"p={page + 1}/tp=7/"
+            path = urlsplit(next_url).path
+            with self.subTest(page=page):
+                for link in (next_url, path):
+                    result = parse_device_thread_page(HTML + f'<a href="{link}">next</a>' * 3, source)
+                    self.assertEqual(result["source_url"], source)
+                    self.assertEqual(result["next_page_url"], next_url)
+                for bad in (
+                    next_url.replace("acode=7/", "acode=8/"),
+                    next_url.replace("ctgid=103/", "ctgid=104/"),
+                    next_url.replace("bid=5922/", "bid=5923/"),
+                    next_url.replace("tid=123456/", "tid=123457/"),
+                    next_url.replace("bakusai.com", "www.bakusai.com"),
+                    next_url.replace("tp=7/", ""),
+                    next_url.replace(f"p={page + 1}/", f"ttgid=43/p={page + 1}/"),
+                    next_url.replace(f"p={page + 1}/", f"p={page}/"),
+                    next_url + "?x=1", next_url + "#x", next_url + "rcp=1/",
+                    "//bakusai.com" + path,
+                ):
+                    self.assertIsNone(parse_device_thread_page(
+                        HTML + f'<a href="{bad}">next</a>', source
+                    )["next_page_url"])
+                for wrong_source in (source.replace("/thr_res/", "/thr_res_show/"), source + "tp=7/"):
+                    self.assertIsNone(parse_device_thread_page(
+                        HTML + f'<a href="{path}">next</a>', wrong_source
+                    )["next_page_url"])
+                exact = primary + f"ttgid=42/p={page + 1}/"
+                self.assertIsNone(parse_device_thread_page(
+                    HTML + f'<a href="{exact}">next</a><a href="{path}">next</a>', source
+                )["next_page_url"])
+        last = primary + "ttgid=42/p=20/"
+        self.assertIsNone(parse_device_thread_page(
+            HTML + f'<a href="{primary}p=21/tp=7/">next</a>', last
+        )["next_page_url"])
