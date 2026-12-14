@@ -20,7 +20,7 @@ _THREAD = re.compile(
 
 
 class CacheCapacityError(Exception):
-    """Do not evict existing rows to accept a device write."""
+    """Per-thread post limit exceeded (not the shared thread-count limit)."""
 
 
 def validate_thread_url(value):
@@ -143,17 +143,43 @@ def _insert_for(db, model):
     return insert(model)
 
 
+def _evict_device_cache_overflow(db, keep_key, limit):
+    """Apply the Web cache age order, excluding the thread just saved.
+
+    This runs in the caller's transaction; failures roll back both the new
+    write and the eviction. Only the two temporary cache tables are touched.
+    """
+    from models import CachedThread, CachedPost
+    over = db.query(CachedThread).count() - limit
+    if over <= 0:
+        return
+    victims = (db.query(CachedThread.thread_url)
+               .filter(CachedThread.thread_url != keep_key)
+               .order_by(CachedThread.last_accessed_at.asc(), CachedThread.thread_url.asc())
+               .limit(over).all())
+    keys = [row[0] for row in victims]
+    if len(keys) != over:
+        raise RuntimeError("Cannot enforce thread cache capacity")
+    db.query(CachedPost).filter(CachedPost.thread_url.in_(keys)).delete(synchronize_session=False)
+    db.query(CachedThread).filter(CachedThread.thread_url.in_(keys)).delete(synchronize_session=False)
+
+
 def write_device_thread_cache(key, posts):
-    """Merge without deleting/overwriting existing posts or marking partial data fresh."""
+    """Merge posts and evict oldest temporary caches atomically if over capacity."""
     from db import SessionLocal
     from constants import MAX_CACHED_THREADS
     from models import CachedThread, CachedPost
 
     with SessionLocal() as db:
+        # Serialize cache writers on PostgreSQL, including the existing Web
+        # writer. Lock both cache tables before changing any rows so the
+        # count, insertion and eviction cannot race another write. Readers
+        # remain allowed. No network calls occur inside this transaction.
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy import text
+            db.execute(text("LOCK TABLE cached_threads, cached_posts IN SHARE ROW EXCLUSIVE MODE"))
         key = _resolve_key(db, key)
         if db.get(CachedThread, key) is None:
-            if db.query(CachedThread).count() >= MAX_CACHED_THREADS:
-                raise CacheCapacityError()
             db.execute(_insert_for(db, CachedThread).values(
                 thread_url=key, fetched_at=_UNCHECKED, last_accessed_at=_UNCHECKED
             ).on_conflict_do_nothing(index_elements=[CachedThread.thread_url]))
@@ -181,6 +207,7 @@ def write_device_thread_cache(key, posts):
             meta.last_accessed_at = now
         db.flush()
         snapshot = _snapshot(db, key)
+        _evict_device_cache_overflow(db, key, MAX_CACHED_THREADS)
         db.commit()
         return {"cache_saved": True, "thread_url": key,
                 "received_count": len(posts), "stored_count": len(snapshot["posts"]),
