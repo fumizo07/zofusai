@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from thread_post_parser import extract_anchors
@@ -199,12 +199,13 @@ def write_device_thread_cache(key, posts):
         if rows:
             db.execute(_insert_for(db, CachedPost).values(rows).on_conflict_do_nothing(
                 index_elements=[CachedPost.thread_url, CachedPost.post_no]))
-        # Only an independently complete submitted snapshot establishes
-        # full freshness. Partial merges never move refresh timestamps.
+        # Every successful save is a recent cache use, independent of whether
+        # it establishes full freshness. Otherwise partial caches remain at
+        # the unchecked epoch and are preferentially evicted at capacity.
+        now = datetime.utcnow()
+        meta.last_accessed_at = now
         if _complete(posts):
-            now = datetime.utcnow()
             meta.fetched_at = now
-            meta.last_accessed_at = now
         db.flush()
         snapshot = _snapshot(db, key)
         _evict_device_cache_overflow(db, key, MAX_CACHED_THREADS)
