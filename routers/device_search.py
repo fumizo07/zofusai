@@ -309,7 +309,7 @@ def create_device_search_router(username: str, password: str, record_history=Non
         try:
             result = await run_in_threadpool(write_thread_cache, key, posts)
         except CacheCapacityError:
-            raise HTTPException(409, "Thread cache capacity reached; no rows evicted") from None
+            raise HTTPException(409, "Per-thread cached post limit exceeded") from None
         except Exception:
             # Do not retry an uncertain DB commit or expose DB details.
             raise HTTPException(503, "Thread cache save could not be confirmed") from None

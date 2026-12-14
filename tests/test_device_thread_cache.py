@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from models import CachedThread, CachedPost
+from models import CachedThread, CachedPost, ThreadPost
 from device_thread_cache import (
     validate_thread_url, validate_cache_write, read_device_thread_cache,
     write_device_thread_cache, CacheCapacityError, MAX_CACHE_BYTES,
@@ -34,6 +34,7 @@ class CacheTests(unittest.TestCase):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         CachedThread.__table__.create(self.engine)
         CachedPost.__table__.create(self.engine)
+        ThreadPost.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine, autoflush=False)
         self.db_patch = patch("db.SessionLocal", self.sessions)
         self.db_patch.start()
@@ -96,14 +97,67 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(read_device_thread_cache(BASE.replace("123456","123457"))["posts"],[])
         self.assertEqual(read_device_thread_cache(BASE+"ttgid=42/")["posts"],[])
 
-    def test_capacity_refuses_without_eviction(self):
-        write_device_thread_cache(BASE,[post(1)])
-        with patch("constants.MAX_CACHED_THREADS", 1):
-            result = self.client.post(SAVE, json={"thread_url":BASE.replace("123456","123457"),"posts":[post(1)]}, auth=AUTH, headers=HEADERS)
+    def test_capacity_evicts_oldest_cache_only_and_keeps_new_partial(self):
+        middle = BASE.replace("123456", "123457")
+        newest = BASE.replace("123456", "123458")
+        write_device_thread_cache(BASE, [post(1)])
+        write_device_thread_cache(middle, [post(1)])
+        with self.sessions() as db:
+            db.get(CachedThread, BASE).last_accessed_at = datetime(2026, 1, 1)
+            db.get(CachedThread, middle).last_accessed_at = datetime(2026, 2, 1)
+            db.add(ThreadPost(thread_url=BASE, post_no=1, body="正式保存"))
+            db.commit()
+        with patch("constants.MAX_CACHED_THREADS", 2):
+            result = self.client.post(SAVE, json={"thread_url":newest,"posts":[post(1)]}, auth=AUTH, headers=HEADERS)
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json()["stored_count"],1)
+            self.assertFalse(result.json()["complete"])
+        self.assertEqual(read_device_thread_cache(BASE)["posts"],[])
+        self.assertEqual(len(read_device_thread_cache(middle)["posts"]),1)
+        self.assertEqual(len(read_device_thread_cache(newest)["posts"]),1)
+        self.assertIsNone(read_device_thread_cache(newest)["fetched_at"])
+        with self.sessions() as db:
+            self.assertEqual(db.query(CachedThread).count(),2)
+            self.assertEqual(db.query(CachedPost).count(),2)
+            self.assertEqual(db.query(ThreadPost).one().body,"正式保存")
+
+    def test_post_limit_is_per_thread_not_global(self):
+        with patch("constants.MAX_CACHED_THREADS", 3):
+            for key in (BASE, BASE.replace("123456","123457"), BASE.replace("123456","123458")):
+                result = write_device_thread_cache(key,[post(n) for n in range(1,1001)])
+                self.assertTrue(result["complete"])
+                self.assertEqual(result["stored_count"],1000)
+        with self.sessions() as db:
+            self.assertEqual(db.query(CachedThread).count(),3)
+            self.assertEqual(db.query(CachedPost).count(),3000)
+
+    def test_per_thread_limit_does_not_evict_other_threads(self):
+        other = BASE.replace("123456","123457")
+        write_device_thread_cache(BASE,[post(1),post(2)])
+        write_device_thread_cache(other,[post(1)])
+        with patch("device_thread_cache.MAX_CACHE_POSTS",2), patch("constants.MAX_CACHED_THREADS",2):
+            result = self.client.post(SAVE,json={"thread_url":BASE,"posts":[post(3)]},auth=AUTH,headers=HEADERS)
             self.assertEqual(result.status_code,409)
+            self.assertEqual(result.json()["detail"],"Per-thread cached post limit exceeded")
+        self.assertEqual(len(read_device_thread_cache(BASE)["posts"]),2)
+        self.assertEqual(len(read_device_thread_cache(other)["posts"]),1)
+
+    def test_eviction_and_insert_rollback_together(self):
+        from device_thread_cache import _evict_device_cache_overflow
+        other = BASE.replace("123456","123457")
+        write_device_thread_cache(BASE,[post(1)])
+        def fail_after_eviction(db, key, limit):
+            _evict_device_cache_overflow(db,key,limit)
+            raise RuntimeError("fixture")
+        with patch("constants.MAX_CACHED_THREADS",1), patch("device_thread_cache._evict_device_cache_overflow",side_effect=fail_after_eviction):
+            result = self.client.post(SAVE,json={"thread_url":other,"posts":[post(1)]},auth=AUTH,headers=HEADERS)
+            self.assertEqual(result.status_code,503)
         self.assertEqual(len(read_device_thread_cache(BASE)["posts"]),1)
+        self.assertEqual(read_device_thread_cache(other)["posts"],[])
         with self.sessions() as db:
             self.assertEqual(db.query(CachedThread).count(),1)
+            self.assertEqual(db.query(CachedPost).count(),1)
+
 
     def test_invalid_requests_do_not_write(self):
         for path, data in [(READ,{"thread_url":BASE}),(SAVE,{"thread_url":BASE,"posts":[post(1)]})]:
