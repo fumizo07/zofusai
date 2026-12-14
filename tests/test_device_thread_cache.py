@@ -1,0 +1,134 @@
+"""Isolated cache/API tests. No configured production DB or outbound site."""
+import os
+import unittest
+from datetime import datetime
+from unittest.mock import patch, Mock
+
+os.environ["DATABASE_URL"] = "sqlite://"
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from models import CachedThread, CachedPost
+from device_thread_cache import (
+    validate_thread_url, validate_cache_write, read_device_thread_cache,
+    write_device_thread_cache, CacheCapacityError, MAX_CACHE_BYTES,
+)
+from routers.device_search import create_device_search_router
+
+BASE = "https://bakusai.com/thr_res/acode=7/ctgid=103/bid=410/tid=123456/"
+AUTH = ("fixture-user", "fixture-password")
+HEADERS = {"Origin": "https://testserver", "X-Personal-Search-Preview": "1"}
+READ = "/api/device/v1/threads/web-cache-read"
+SAVE = "/api/device/v1/threads/web-cache-save"
+
+
+def post(no, body="架空 >>1", date=None):
+    return {"post_no": no, "posted_at": date, "body": body,
+            "anchors": [1] if ">>1" in body else []}
+
+
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        CachedThread.__table__.create(self.engine)
+        CachedPost.__table__.create(self.engine)
+        self.sessions = sessionmaker(bind=self.engine, autoflush=False)
+        self.db_patch = patch("db.SessionLocal", self.sessions)
+        self.db_patch.start()
+        app = FastAPI()
+        app.include_router(create_device_search_router(*AUTH,
+            read_thread_cache=read_device_thread_cache, write_thread_cache=write_device_thread_cache))
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.client.close()
+        self.db_patch.stop()
+        self.engine.dispose()
+
+    def test_partial_merge_readonly_and_no_overwrite(self):
+        with patch("socket.create_connection", side_effect=AssertionError("Unexpected network")):
+            initial = self.client.post(READ, json={"thread_url": BASE}, auth=AUTH, headers=HEADERS)
+            self.assertEqual(initial.json()["posts"], [])
+            self.assertEqual(initial.headers["cache-control"], "no-store")
+            first = self.client.post(SAVE, json={"thread_url": BASE, "posts": [post(3), post(None)]}, auth=AUTH, headers=HEADERS)
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.json()["stored_count"], 2)
+            self.assertFalse(first.json()["complete"])
+            saved = self.client.post(SAVE, json={"thread_url": BASE+"p=1/tp=1/", "posts":[post(3,"different"), post(2), post(None)]}, auth=AUTH, headers=HEADERS)
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["stored_count"], 3)
+            self.assertEqual(saved.json()["thread_url"], BASE)
+            snapshot = self.client.post(READ, json={"thread_url": BASE+"p=1/"}, auth=AUTH, headers=HEADERS).json()
+        self.assertEqual([p["post_no"] for p in snapshot["posts"]], [2, 3, None])
+        self.assertEqual(snapshot["posts"][1]["body"], "架空 >>1")
+        self.assertIsNone(snapshot["fetched_at"])
+        self.assertIsNone(snapshot["last_accessed_at"])
+        self.assertFalse(snapshot["complete"])
+        with self.sessions() as db:
+            self.assertEqual(db.query(CachedThread).count(), 1)
+            self.assertEqual(db.query(CachedPost).count(), 3)
+            self.assertEqual(db.get(CachedThread, BASE).fetched_at, datetime(1970,1,1))
+
+    def test_existing_web_rows_and_metadata_preserved(self):
+        old = datetime(2026, 1, 1)
+        with self.sessions() as db:
+            db.add(CachedThread(thread_url=BASE, fetched_at=old, last_accessed_at=old))
+            db.add(CachedPost(thread_url=BASE, post_no=7, posted_at="old", body="existing", anchors=None))
+            db.commit()
+        self.assertEqual(read_device_thread_cache(BASE)["posts"][0]["body"], "existing")
+        write_device_thread_cache(BASE, [post(7), post(8)])
+        with self.sessions() as db:
+            self.assertEqual(db.get(CachedThread, BASE).fetched_at, old)
+            self.assertEqual(db.get(CachedThread, BASE).last_accessed_at, old)
+            self.assertEqual(db.query(CachedPost).filter_by(post_no=7).one().body, "existing")
+
+    def test_completed_and_other_thread_isolation(self):
+        posts = [post(n) for n in range(1,1001)]
+        saved = self.client.post(SAVE, json={"thread_url":BASE, "posts":posts}, auth=AUTH, headers=HEADERS)
+        self.assertEqual(saved.status_code,200)
+        self.assertTrue(saved.json()["complete"])
+        read = read_device_thread_cache(BASE)
+        self.assertEqual(len(read["posts"]),1000)
+        self.assertTrue(read["complete"])
+        self.assertIsNotNone(read["fetched_at"])
+        self.assertEqual(read_device_thread_cache(BASE.replace("123456","123457"))["posts"],[])
+        self.assertEqual(read_device_thread_cache(BASE+"ttgid=42/")["posts"],[])
+
+    def test_capacity_refuses_without_eviction(self):
+        write_device_thread_cache(BASE,[post(1)])
+        with patch("constants.MAX_CACHED_THREADS", 1):
+            result = self.client.post(SAVE, json={"thread_url":BASE.replace("123456","123457"),"posts":[post(1)]}, auth=AUTH, headers=HEADERS)
+            self.assertEqual(result.status_code,409)
+        self.assertEqual(len(read_device_thread_cache(BASE)["posts"]),1)
+        with self.sessions() as db:
+            self.assertEqual(db.query(CachedThread).count(),1)
+
+    def test_invalid_requests_do_not_write(self):
+        for path, data in [(READ,{"thread_url":BASE}),(SAVE,{"thread_url":BASE,"posts":[post(1)]})]:
+            self.assertEqual(self.client.post(path,json=data,headers=HEADERS).status_code,401)
+            self.assertEqual(self.client.post(path,json=data,auth=AUTH,headers={**HEADERS,"Origin":"https://evil.invalid"}).status_code,403)
+            self.assertEqual(self.client.post(path,json=data,auth=AUTH).status_code,403)
+        for bad in [BASE+"p=2/",BASE+"?secret=x",BASE.replace("bakusai.com","evil.invalid"),BASE.replace("https://","https://user:secret@")]:
+            self.assertEqual(self.client.post(SAVE,json={"thread_url":bad,"posts":[post(1)]},auth=AUTH,headers=HEADERS).status_code,422)
+        for posts in [[],[post(True)], [{**post(1),"anchors":[2]}], [post(1),post(1,"different")], [post(0)], [post(1,"")], [post(1,"a"*20001)]]:
+            self.assertEqual(self.client.post(SAVE,json={"thread_url":BASE,"posts":posts},auth=AUTH,headers=HEADERS).status_code,422)
+        self.assertEqual(self.client.post(SAVE,content=b"x"*(MAX_CACHE_BYTES+1),auth=AUTH,headers={**HEADERS,"Content-Type":"application/json"}).status_code,413)
+        with self.sessions() as db:
+            self.assertEqual(db.query(CachedThread).count(),0)
+            self.assertEqual(db.query(CachedPost).count(),0)
+
+    def test_database_failure_no_retry(self):
+        failed=Mock(side_effect=RuntimeError("private"))
+        app=FastAPI()
+        app.include_router(create_device_search_router(*AUTH,write_thread_cache=failed))
+        with TestClient(app) as client:
+            response=client.post(SAVE,json={"thread_url":BASE,"posts":[post(1)]},auth=AUTH,headers=HEADERS)
+        self.assertEqual(response.status_code,503)
+        self.assertNotIn("private",response.text)
+        failed.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
