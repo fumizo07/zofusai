@@ -65,14 +65,14 @@ class CacheTests(unittest.TestCase):
         self.assertEqual([p["post_no"] for p in snapshot["posts"]], [2, 3, None])
         self.assertEqual(snapshot["posts"][1]["body"], "架空 >>1")
         self.assertIsNone(snapshot["fetched_at"])
-        self.assertIsNone(snapshot["last_accessed_at"])
+        self.assertIsNotNone(snapshot["last_accessed_at"])
         self.assertFalse(snapshot["complete"])
         with self.sessions() as db:
             self.assertEqual(db.query(CachedThread).count(), 1)
             self.assertEqual(db.query(CachedPost).count(), 3)
             self.assertEqual(db.get(CachedThread, BASE).fetched_at, datetime(1970,1,1))
 
-    def test_existing_web_rows_and_metadata_preserved(self):
+    def test_existing_web_rows_and_full_freshness_preserved(self):
         old = datetime(2026, 1, 1)
         with self.sessions() as db:
             db.add(CachedThread(thread_url=BASE, fetched_at=old, last_accessed_at=old))
@@ -82,7 +82,7 @@ class CacheTests(unittest.TestCase):
         write_device_thread_cache(BASE, [post(7), post(8)])
         with self.sessions() as db:
             self.assertEqual(db.get(CachedThread, BASE).fetched_at, old)
-            self.assertEqual(db.get(CachedThread, BASE).last_accessed_at, old)
+            self.assertGreater(db.get(CachedThread, BASE).last_accessed_at, old)
             self.assertEqual(db.query(CachedPost).filter_by(post_no=7).one().body, "existing")
 
     def test_completed_and_other_thread_isolation(self):
@@ -120,6 +120,52 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(db.query(CachedThread).count(),2)
             self.assertEqual(db.query(CachedPost).count(),2)
             self.assertEqual(db.query(ThreadPost).one().body,"正式保存")
+
+    def test_recent_partial_caches_survive_successive_saves_at_capacity(self):
+        # Model a full cache of older Web threads, then save three active
+        # threads. The old epoch timestamp bug evicts the first two active
+        # threads even though older Web cache entries are still present.
+        old_keys = [BASE.replace("123456", str(200000+i)) for i in range(3)]
+        new_keys = [BASE.replace("123456", str(300000+i)) for i in range(3)]
+        with patch("constants.MAX_CACHED_THREADS", 3):
+            for key in old_keys:
+                write_device_thread_cache(key, [post(1)])
+            with self.sessions() as db:
+                for key in old_keys:
+                    db.get(CachedThread, key).last_accessed_at = datetime(2000, 1, 1)
+                db.commit()
+            for key in new_keys:
+                response = self.client.post(SAVE, json={"thread_url":key,"posts":[post(1),post(2)]}, auth=AUTH, headers=HEADERS)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["stored_count"], 2)
+            for key in new_keys:
+                snapshot = read_device_thread_cache(key)
+                self.assertEqual([p["post_no"] for p in snapshot["posts"]], [1,2])
+                self.assertIsNone(snapshot["fetched_at"])
+                self.assertIsNotNone(snapshot["last_accessed_at"])
+            for key in old_keys:
+                self.assertEqual(read_device_thread_cache(key)["posts"], [])
+        with self.sessions() as db:
+            self.assertEqual(db.query(CachedThread).count(), 3)
+            self.assertEqual(db.query(CachedPost).count(), 6)
+
+    def test_partial_save_touches_access_but_read_does_not(self):
+        old = datetime(2000, 1, 1)
+        with self.sessions() as db:
+            db.add(CachedThread(thread_url=BASE, fetched_at=old, last_accessed_at=old))
+            db.add(CachedPost(thread_url=BASE, post_no=1, body="fixture"))
+            db.commit()
+        # A save with no new rows is still a recent use.
+        result = write_device_thread_cache(BASE, [post(1)])
+        self.assertEqual(result["stored_count"], 1)
+        with self.sessions() as db:
+            meta = db.get(CachedThread, BASE)
+            self.assertEqual(meta.fetched_at, old)
+            self.assertGreater(meta.last_accessed_at, old)
+            accessed = meta.last_accessed_at
+        read_device_thread_cache(BASE)
+        with self.sessions() as db:
+            self.assertEqual(db.get(CachedThread, BASE).last_accessed_at, accessed)
 
     def test_post_limit_is_per_thread_not_global(self):
         with patch("constants.MAX_CACHED_THREADS", 3):
