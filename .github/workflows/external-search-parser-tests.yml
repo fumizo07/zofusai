@@ -19,6 +19,8 @@ on:
       - 'routers/external_search.py'
       - 'templates/thread_search.html'
       - 'tests/test_device_search.py'
+      - 'device_thread_cache.py'
+      - 'tests/test_device_thread_cache.py'
       - 'external_search_history.py'
       - 'tests/test_external_search_history.py'
       - 'services.py'
@@ -44,9 +46,10 @@ jobs:
         run: python -m pip install beautifulsoup4 markupsafe fastapi httpx 'sqlalchemy>=2.0,<2.1'
       - name: Compile and run synthetic offline tests
         run: |
-          python -m py_compile services.py external_search_parser.py utils.py routers/device_search.py main.py constants.py routers/external_search.py external_search_history.py ranking.py ranking_parser.py scraper.py thread_post_parser.py
+          python -m py_compile services.py external_search_parser.py utils.py routers/device_search.py main.py constants.py routers/external_search.py external_search_history.py ranking.py ranking_parser.py scraper.py thread_post_parser.py device_thread_cache.py
           python -m unittest discover -s tests -p test_external_search_parser.py -v
           python -m unittest discover -s tests -p test_device_search.py -v
           python -m unittest discover -s tests -p test_external_search_history.py -v
           python -m unittest discover -s tests -p test_ranking_parser.py -v
           python -m unittest discover -s tests -p test_thread_post_parser.py -v
+          python -m unittest discover -s tests -p test_device_thread_cache.py -v

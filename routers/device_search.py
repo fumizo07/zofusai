@@ -22,6 +22,8 @@ from constants import (
 from external_search_parser import parse_external_search_html
 from ranking_parser import RANKING_URL_TEMPLATE, CACHE_TTL, parse_device_ranking_html
 from thread_post_parser import parse_device_thread_page
+from device_thread_cache import (MAX_CACHE_BYTES, CacheCapacityError,
+                                 validate_cache_read, validate_cache_write)
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_KEYWORD_LENGTH = 200
@@ -126,7 +128,8 @@ def _parse_ranking_payload(body: bytes) -> dict:
     }
 
 
-def create_device_search_router(username: str, password: str, record_history=None) -> APIRouter:
+def create_device_search_router(username: str, password: str, record_history=None,
+                                read_thread_cache=None, write_thread_cache=None) -> APIRouter:
     router = APIRouter()
 
     def require_auth(request: Request) -> None:
@@ -185,7 +188,7 @@ def create_device_search_router(username: str, password: str, record_history=Non
             },
         }, headers={"Cache-Control": "no-store"})
 
-    async def read_body(request: Request):
+    async def read_body(request: Request, max_bytes=MAX_BODY_BYTES):
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise HTTPException(415, "Expected application/json")
         if request.headers.get("content-encoding", "identity").lower() != "identity":
@@ -198,11 +201,11 @@ def create_device_search_router(username: str, password: str, record_history=Non
                     raise ValueError
             except ValueError:
                 raise HTTPException(400, "Invalid Content-Length") from None
-            if size > MAX_BODY_BYTES:
+            if size > max_bytes:
                 raise HTTPException(413, "Request too large")
         body = bytearray()
         async for chunk in request.stream():
-            if len(body) + len(chunk) > MAX_BODY_BYTES:
+            if len(body) + len(chunk) > max_bytes:
                 raise HTTPException(413, "Request too large")
             body.extend(chunk)
         return bytes(body)
@@ -271,5 +274,45 @@ def create_device_search_router(username: str, password: str, record_history=Non
         if len(response.body) > MAX_BODY_BYTES:
             raise HTTPException(413, "Parsed response too large")
         return response
+
+    @router.post("/api/device/v1/threads/web-cache-read")
+    async def read_web_thread_cache(request: Request):
+        require_same_origin_preview(request)
+        if read_thread_cache is None:
+            raise HTTPException(503, "Thread cache is unavailable")
+        data = _decode_payload(await read_body(request))
+        try:
+            key = validate_cache_read(data)
+        except ValueError:
+            raise HTTPException(422, "Invalid thread URL") from None
+        try:
+            result = await run_in_threadpool(read_thread_cache, key)
+        except CacheCapacityError:
+            raise HTTPException(413, "Cached thread too large") from None
+        except Exception:
+            raise HTTPException(503, "Thread cache is unavailable") from None
+        response = JSONResponse(result, headers={"Cache-Control": "no-store"})
+        if len(response.body) > MAX_CACHE_BYTES:
+            raise HTTPException(413, "Cached response too large")
+        return response
+
+    @router.post("/api/device/v1/threads/web-cache-save")
+    async def save_web_thread_cache(request: Request):
+        require_same_origin_preview(request)
+        if write_thread_cache is None:
+            raise HTTPException(503, "Thread cache is unavailable")
+        data = _decode_payload(await read_body(request, MAX_CACHE_BYTES))
+        try:
+            key, posts = await run_in_threadpool(validate_cache_write, data)
+        except (ValueError, OverflowError):
+            raise HTTPException(422, "Invalid thread posts") from None
+        try:
+            result = await run_in_threadpool(write_thread_cache, key, posts)
+        except CacheCapacityError:
+            raise HTTPException(409, "Thread cache capacity reached; no rows evicted") from None
+        except Exception:
+            # Do not retry an uncertain DB commit or expose DB details.
+            raise HTTPException(503, "Thread cache save could not be confirmed") from None
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return router
