@@ -225,7 +225,7 @@
   // ============================================================
   // ハンバーガーメニュー開閉（要素があるページだけ動く）
   // ============================================================
-  function initHamburger() {
+  function initHamburger(signal) {
     const btn = document.getElementById("hamburgerButton");
     const overlay = document.getElementById("quickMenuOverlay");
     if (!btn || !overlay) return;
@@ -256,7 +256,7 @@
 
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && overlay.classList.contains("open")) closeMenu();
-    });
+    }, signal ? {signal} : false);
   }
 
   // ============================================================
@@ -500,6 +500,13 @@
     positionTooltipNear(t.el, anchorEl);
     setTooltipContentLoading(t, target.threadUrl, target.postNo, target.openUrl);
 
+    if (devicePosts) {
+      const post = devicePosts.get(target.postNo);
+      if (post) setTooltipContentOk(t, target.threadUrl, target.postNo, target.openUrl, post.posted_at, post.body);
+      else setTooltipContentError(t, target.threadUrl, target.postNo, target.openUrl, "取得済みの範囲にありません。");
+      return;
+    }
+
     if (cache.has(t.currentKey)) {
       const cached = cache.get(t.currentKey);
       if (cached && cached.ok) {
@@ -614,6 +621,23 @@
   // ============================================================
   // 起動
   // ============================================================
+  // The authenticated app mounts the same server-rendered result in this
+  // document. Keep tooltip lookups within the supplied thread, including misses.
+  let devicePosts = null;
+  let menuEvents = null;
+  document.addEventListener("personal-search:posts", (event) => {
+    menuEvents?.abort();
+    while (tooltipStack.length) closeTopTooltip();
+    document.body.classList.remove("quick-menu-open");
+    devicePosts = event.detail;
+    if (devicePosts) {
+      menuEvents = new AbortController();
+      initHamburger(menuEvents.signal);
+      initReadMore();
+      event.preventDefault(); // acknowledge the snapshot preview handler
+    }
+  });
+
   document.addEventListener("DOMContentLoaded", () => {
     initHamburger();
     initReadMore();

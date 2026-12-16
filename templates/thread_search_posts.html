@@ -117,7 +117,7 @@
                 {% endif %}
 
                 <span class="thread-url">
-                    {% if prev_thread_url %}{{ prev_thread_url }}{% else %}前スレが見つかりません。{% endif %}
+                    {% if prev_thread_url %}{{ prev_thread_url }}{% elif device_snapshot %}前スレは端末で未取得です。{% else %}前スレが見つかりません。{% endif %}
                 </span>
             </form>
 
@@ -142,12 +142,12 @@
                 {% endif %}
 
                 <span class="thread-url">
-                    {% if next_thread_url %}{{ next_thread_url }}{% else %}次スレが見つかりません。{% endif %}
+                    {% if next_thread_url %}{{ next_thread_url }}{% elif device_snapshot %}次スレは端末で未取得です。{% else %}次スレが見つかりません。{% endif %}
                 </span>
             </form>
         </div>
 
-        {% if not error_message %}
+        {% if not error_message and not device_snapshot %}
         <div class="thread-save">
             <form method="post" action="/thread_search/save">
               <input type="hidden" name="thread_url" value="{{ thread_url|e }}">
@@ -334,7 +334,7 @@
                 {% endif %}
 
                 <span class="thread-url">
-                    {% if prev_thread_url %}{{ prev_thread_url }}{% else %}前スレが見つかりません。{% endif %}
+                    {% if prev_thread_url %}{{ prev_thread_url }}{% elif device_snapshot %}前スレは端末で未取得です。{% else %}前スレが見つかりません。{% endif %}
                 </span>
             </form>
 
@@ -358,11 +358,11 @@
                 {% endif %}
 
                 <span class="thread-url">
-                    {% if next_thread_url %}{{ next_thread_url }}{% else %}次スレが見つかりません。{% endif %}
+                    {% if next_thread_url %}{{ next_thread_url }}{% elif device_snapshot %}次スレは端末で未取得です。{% else %}次スレが見つかりません。{% endif %}
                 </span>
             </form>
         </div>
-      {% if not error_message %}
+      {% if not error_message and not device_snapshot %}
         <div class="thread-save">
             <form method="post" action="/thread_search/save">
               <input type="hidden" name="thread_url" value="{{ thread_url|e }}">
