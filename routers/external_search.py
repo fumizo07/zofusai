@@ -760,7 +760,19 @@ def thread_search_posts(
     back_url: str = Form(""),
     db: Session = Depends(get_db),
 ):
-    
+    return render_thread_posts(
+        request, selected_thread=selected_thread, title_keyword=title_keyword,
+        post_keyword=post_keyword, post_match_mode=post_match_mode,
+        post_match_or=post_match_or, post_match_and=post_match_and,
+        area=area, period=period, board_category=board_category, board_id=board_id,
+        back_url=back_url, db=db,
+    )
+
+
+def render_thread_posts(request, *, selected_thread, title_keyword, post_keyword,
+                        post_match_mode, area, period, board_category, board_id,
+                        db, snapshot=None, post_match_or="", post_match_and="", back_url=""):
+    """Only the normal Web route can load titles, adjacent threads or posts."""
     selected_thread = (selected_thread or "").strip()
     post_keyword = (post_keyword or "").strip()
     post_match_mode, post_match_or_flag, post_match_and_flag = _resolve_post_match_mode(
@@ -800,7 +812,8 @@ def thread_search_posts(
     else:
         try:
             # タイトルはDBキャッシュ経由（失敗しても空でOK）
-            thread_title_display = _get_thread_title_cached(db, selected_thread)
+            thread_title_display = (snapshot[0] if snapshot is not None else
+                                    _get_thread_title_cached(db, selected_thread))
 
             if board_category:
                 for c in BOARD_CATEGORY_OPTIONS:
@@ -814,15 +827,18 @@ def thread_search_posts(
                         board_label = b["label"]
                         break
 
-            prev_thread_url, next_thread_url = find_prev_next_thread_urls(selected_thread)
+            if snapshot is not None:
+                all_posts = snapshot[1]
+            else:
+                prev_thread_url, next_thread_url = find_prev_next_thread_urls(selected_thread)
 
-            # prev/next のタイトルもキャッシュ経由（失敗しても空でOK）
-            if prev_thread_url:
-                prev_thread_title = _get_thread_title_cached(db, prev_thread_url)
-            if next_thread_url:
-                next_thread_title = _get_thread_title_cached(db, next_thread_url)
+                # prev/next のタイトルもキャッシュ経由（失敗しても空でOK）
+                if prev_thread_url:
+                    prev_thread_title = _get_thread_title_cached(db, prev_thread_url)
+                if next_thread_url:
+                    next_thread_title = _get_thread_title_cached(db, next_thread_url)
 
-            all_posts = get_thread_posts_cached(db, selected_thread)
+                all_posts = get_thread_posts_cached(db, selected_thread)
 
             def _post_key(p):
                 return p.post_no if getattr(p, "post_no", None) is not None else 10**9
@@ -877,6 +893,9 @@ def thread_search_posts(
                         dfs(child, 0)
                 return result
 
+            # A single post can appear in many trees. Bound expansion before
+            # allocating rendered HTML; never return a truncated hit list.
+            remaining = 16 * 1024 * 1024
             for root in all_posts_sorted:
                 pn = getattr(root, "post_no", None)
                 if pn is None:
@@ -941,6 +960,12 @@ def thread_search_posts(
                     except Exception:
                         continue
 
+                if snapshot is not None:
+                    for post in (root, *context_posts, *anchor_targets, *(n["post"] for n in tree_items)):
+                        remaining -= 384 + len(post.body.encode("utf-8"))
+                    if remaining < 0:
+                        raise OverflowError("Expanded results too large")
+
                 entries.append(
                     {
                         "root": root,
@@ -952,6 +977,8 @@ def thread_search_posts(
                 )
 
         except Exception as e:
+            if snapshot is not None:
+                raise
             error_message = f"スレッド内検索中にエラーが発生しました: {e}"
             entries = []
 
@@ -990,6 +1017,7 @@ def thread_search_posts(
             "store_base_title": store_base_title,
             "store_cityheaven_url": store_cityheaven_url,
             "store_dto_url": store_dto_url,
-            "back_url": back_url,
+            "device_snapshot": snapshot is not None,
+            "back_url": "#device-list" if snapshot is not None else back_url,
         },
     )

@@ -175,7 +175,7 @@
                     </form>
                 </div>
 
-                {% if not (error_message|default('')) %}
+                {% if not (error_message|default('')) and not device_snapshot %}
                 <div class="quick-menu-section">
                     <div class="quick-menu-section-title">保存</div>
                     <form method="post" action="/thread_search/save">
