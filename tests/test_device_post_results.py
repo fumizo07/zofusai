@@ -57,7 +57,7 @@ class DeviceResults(unittest.TestCase):
                 self.assertEqual(a.select("main > section")[2], b.select("main > section")[2])
                 self.assertIsNotNone(a.select_one('form[action="/thread_search/save"]'))
                 self.assertIsNone(b.select_one('form[action="/thread_search/save"]'))
-                self.assertEqual(len(b.select('input[name="post_keyword"]')), 3)
+                self.assertEqual(len(b.select('input[type="text"][name="post_keyword"]')), 3)
                 self.assertEqual(len(b.select('a[href="#device-list"]')), 3)
                 self.assertIsNone(b.select_one("main script"))
                 self.assertEqual(result.headers["cache-control"], "no-store")
