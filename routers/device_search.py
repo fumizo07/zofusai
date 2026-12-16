@@ -275,6 +275,12 @@ def create_device_search_router(username: str, password: str, record_history=Non
             raise HTTPException(413, "Parsed response too large")
         return response
 
+    @router.post("/api/device/v1/threads/web-post-results")
+    async def web_post_results(request: Request):
+        require_same_origin_preview(request)
+        data = _decode_payload(await read_body(request, MAX_CACHE_BYTES))
+        return await run_in_threadpool(_render_snapshot, request, data)
+
     @router.post("/api/device/v1/threads/web-cache-read")
     async def read_web_thread_cache(request: Request):
         require_same_origin_preview(request)
@@ -316,3 +322,38 @@ def create_device_search_router(username: str, password: str, record_history=Non
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return router
+
+def _render_snapshot(request, data):
+    """Read-only. Never resolve the URL or fall back to DB/server retrieval."""
+    from types import SimpleNamespace
+    from routers.external_search import render_thread_posts
+
+    limits = {"title": 1000, "post_keyword": 200, "title_keyword": 200,
+              "area": 12, "period": 16, "category": 12, "board": 12}
+    if (not isinstance(data, dict)
+            or set(data) != set(limits) | {"thread_url", "posts", "mode"}
+            or data["mode"] not in ("", "or", "and")
+            or any(not isinstance(data[k], str) or len(data[k]) > limit
+                   or any(unicodedata.category(c) in {"Cc", "Cs"} for c in data[k])
+                   for k, limit in limits.items())):
+        raise HTTPException(422, "Invalid search conditions")
+    try:
+        url, posts = validate_cache_write({"thread_url": data["thread_url"], "posts": data["posts"]})
+    except (ValueError, OverflowError):
+        raise HTTPException(422, "Invalid thread snapshot") from None
+    try:
+        response = render_thread_posts(
+            request, selected_thread=url, title_keyword=data["title_keyword"],
+            post_keyword=data["post_keyword"], post_match_mode=data["mode"],
+            area=data["area"], period=data["period"], board_category=data["category"],
+            board_id=data["board"], db=None,
+            snapshot=(data["title"], [SimpleNamespace(**post) for post in posts]),
+        )
+    except (OverflowError, RecursionError):
+        raise HTTPException(413, "Expanded results too large") from None
+    except Exception:
+        raise HTTPException(500, "Unable to render thread results") from None
+    if len(response.body) > 16 * 1024 * 1024:
+        raise HTTPException(413, "Expanded results too large")
+    response.headers.update({"Cache-Control": "no-store", "X-Personal-Search-Results": "1"})
+    return response
