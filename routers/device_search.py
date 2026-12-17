@@ -129,7 +129,7 @@ def _parse_ranking_payload(body: bytes) -> dict:
 
 
 def create_device_search_router(username: str, password: str, record_history=None,
-                                read_thread_cache=None, write_thread_cache=None) -> APIRouter:
+                                read_thread_cache=None, write_thread_cache=None, save_thread=None) -> APIRouter:
     router = APIRouter()
 
     def require_auth(request: Request) -> None:
@@ -319,6 +319,23 @@ def create_device_search_router(username: str, password: str, record_history=Non
         except Exception:
             # Do not retry an uncertain DB commit or expose DB details.
             raise HTTPException(503, "Thread cache save could not be confirmed") from None
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/device/v1/threads/web-thread-save")
+    async def save_web_thread(request: Request):
+        require_same_origin_preview(request)
+        if save_thread is None:
+            raise HTTPException(503, "Thread save unavailable")
+        from device_thread_save import validate_thread_save
+        data = _decode_payload(await read_body(request, MAX_CACHE_BYTES))
+        try:
+            args = await run_in_threadpool(validate_thread_save, data)
+        except (ValueError, OverflowError):
+            raise HTTPException(422, "Invalid thread") from None
+        try:
+            result = await run_in_threadpool(save_thread, *args)
+        except Exception:
+            raise HTTPException(503, "Thread save could not be confirmed") from None
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return router

@@ -10,7 +10,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from models import CachedThread, CachedPost, ThreadPost
+from device_thread_save import save_device_thread
+from models import ThreadMeta, CachedThread, CachedPost, ThreadPost
 from device_thread_cache import (
     validate_thread_url, validate_cache_write, read_device_thread_cache,
     write_device_thread_cache, CacheCapacityError, MAX_CACHE_BYTES,
@@ -34,13 +35,15 @@ class CacheTests(unittest.TestCase):
         self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         CachedThread.__table__.create(self.engine)
         CachedPost.__table__.create(self.engine)
+        ThreadMeta.__table__.create(self.engine)
         ThreadPost.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine, autoflush=False)
         self.db_patch = patch("db.SessionLocal", self.sessions)
         self.db_patch.start()
         app = FastAPI()
         app.include_router(create_device_search_router(*AUTH,
-            read_thread_cache=read_device_thread_cache, write_thread_cache=write_device_thread_cache))
+            read_thread_cache=read_device_thread_cache, write_thread_cache=write_device_thread_cache,
+            save_thread=save_device_thread))
         self.client = TestClient(app)
 
     def tearDown(self):
@@ -228,6 +231,43 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(response.status_code,503)
         self.assertNotIn("private",response.text)
         failed.assert_called_once()
+
+
+    def test_explicit_import(self):
+        path = "/api/device/v1/threads/web-thread-save"
+        payload = {"thread_url": BASE + "p=1/", "title": "架空｜テスト",
+                   "posts": [post(1, "changed"), post(2, date="2026/01/01 12:34"), post(3)]}
+        def send(**changes):
+            return self.client.post(path, json={**payload, **changes}, auth=AUTH, headers=HEADERS)
+        self.assertEqual(self.client.post(path, json=payload, headers=HEADERS).status_code, 401)
+        self.assertEqual(self.client.post(path, json=payload, auth=AUTH).status_code, 403)
+        for invalid in [dict(title=" "), dict(posts=[]), dict(tags="bad"),
+                        dict(posts=[post(1), post(1, "different")]), dict(thread_url="https://example.org/")]:
+            self.assertEqual(send(**invalid).status_code, 422)
+        with self.sessions.begin() as db:
+            db.add(ThreadMeta(thread_url=BASE, label="keep"))
+            db.add(ThreadPost(thread_url=BASE, post_no=1, body="original", tags="tag", memo="memo"))
+            db.add(ThreadPost(thread_url=BASE, post_no=3, body="third"))
+        with patch("socket.create_connection", side_effect=AssertionError("network")):
+            response = send()
+            self.assertEqual(response.json(), {"thread_url": BASE + "p=1/", "received_count": 3,
+                                               "added_count": 1, "existing_count": 2})
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(send(thread_url=BASE).json()["added_count"], 0)
+        with self.sessions() as db:
+            first, second, third = db.query(ThreadPost).order_by(ThreadPost.post_no).all()
+            self.assertEqual((first.body, first.tags, first.memo), ("original", "tag", "memo"))
+            self.assertEqual(db.query(ThreadMeta).one().label, "keep")
+            self.assertEqual((second.thread_url, second.thread_title, second.anchors), (BASE, "架空", ",1,"))
+            self.assertIsNotNone(second.posted_at_dt)
+            self.assertIn("架空", second.body_norm)
+            self.assertEqual(db.query(CachedPost).count(), 0)
+        with patch("device_thread_save.normalize_for_search", side_effect=["a", "b", RuntimeError("private")]):
+            error = send(posts=[post(4), post(5)])
+            self.assertEqual(error.status_code, 503)
+            self.assertNotIn("private", error.text)
+        with self.sessions() as db:
+            self.assertEqual(db.query(ThreadPost).count(), 3)
 
 
 if __name__ == "__main__":
