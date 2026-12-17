@@ -38,7 +38,7 @@ def edit_post_get(
 
     return templates.TemplateResponse(
         request=request,
-        name="post_edit.html",
+        name="edit_post.html",
         context={
             "request": request,
             "post": row,
@@ -84,7 +84,7 @@ def edit_post_post(
 
     return templates.TemplateResponse(
         request=request,
-        name="post_edit.html",
+        name="edit_post.html",
         context={
             "request": request,
             "post": row,
