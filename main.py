@@ -17,6 +17,7 @@ from routers.threads import router as threads_router
 from routers.external_search import router as external_router
 from routers.device_search import create_device_search_router
 from external_search_history import record_device_search_history
+from device_thread_save import save_device_thread
 from device_thread_cache import read_device_thread_cache, write_device_thread_cache
 
 # ★ツールチップ用（既存）
@@ -121,6 +122,7 @@ app.include_router(external_router)
 app.include_router(create_device_search_router(
     BASIC_AUTH_USER, BASIC_AUTH_PASS, record_history=record_device_search_history,
     read_thread_cache=read_device_thread_cache, write_thread_cache=write_device_thread_cache,
+    save_thread=save_device_thread,
 ))
 
 # KB（既存）
