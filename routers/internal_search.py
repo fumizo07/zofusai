@@ -43,14 +43,9 @@ def _get_next_thread_message(request: Request) -> str:
     return ""
 
 
-def build_reply_tree(all_posts: List["ThreadPost"], root: "ThreadPost") -> List[dict]:
-    replies: Dict[int, List[ThreadPost]] = defaultdict(list)
-    for p in all_posts:
-        for a in parse_anchors_csv(p.anchors):
-            replies[a].append(p)
-
+def build_reply_tree(replies, root: ThreadPost, limit=None) -> List[dict]:
     result: List[dict] = []
-    visited_ids: set[int] = set()
+    visited_ids = {root.id}
 
     # Long chains in a completed thread can exceed Python's recursion limit.
     stack = [(p, 0) for p in reversed(replies.get(root.post_no, []))]
@@ -61,6 +56,8 @@ def build_reply_tree(all_posts: List["ThreadPost"], root: "ThreadPost") -> List[
         visited_ids.add(post.id)
         if post.id != root.id:
             result.append({"post": post, "depth": depth})
+            if limit and len(result) >= limit:
+                break
         if post.post_no is not None:
             stack.extend((p, depth + 1) for p in reversed(replies.get(post.post_no, [])))
     return result
@@ -74,8 +71,8 @@ def show_search_page(
     tags: str = "",
     tag_mode: str = "or",
     page: int = 1,
-    per_page: str = "50",
-    sort: str = "oldest",
+    per_page: str = "all",
+    sort: str = "newest",
     db: Session = Depends(get_db),
 ):
     from sqlalchemy import or_
@@ -95,12 +92,12 @@ def show_search_page(
     if page < 1:
         page = 1
 
+    if per_page not in ("10", "20", "50", "100", "all"):
+        per_page = "all"
     show_all = per_page == "all"
-    per_page = "all" if show_all else int(per_page) if per_page in ("10", "20", "50", "100") else 50
-    sort = "newest" if sort == "newest" else "oldest"
-    # A thread-only search already contains every post. Link replies in place
-    # instead of rendering every descendant and neighbouring post repeatedly.
-    whole_thread = show_all and bool(thread_filter_raw) and not (keyword_raw or tags_input_raw)
+    if not show_all:
+        per_page = int(per_page)
+    sort = "oldest" if sort == "oldest" else "newest"
 
     # tags（トークン化）
     tags_list: List[str] = parse_tags_input(tags_input_raw)
@@ -202,19 +199,13 @@ def show_search_page(
             hits_page = ordered.all()
             shown_count = len(hits_page)
 
-            if whole_thread:
-                by_number = defaultdict(dict)
-                replies = defaultdict(list)
-                for post in hits_page:
-                    if post.post_no is not None:
-                        by_number[post.thread_url][post.post_no] = post
-                    for number in parse_anchors_csv(post.anchors):
-                        replies[post.thread_url, number].append(post)
-
             if hits_page:
                 thread_urls = sorted({p.thread_url for p in hits_page if p.thread_url})
 
-                thread_posts: List[ThreadPost] = [] if whole_thread else (
+                # A thread-only all-results query already includes the related rows.
+                thread_posts = sorted(hits_page, key=lambda p: (p.post_no is None, p.post_no, p.id)) if (
+                    show_all and thread_filter_raw and not (keyword_raw or tags_input_raw)
+                ) else (
                     db.query(ThreadPost)
                     .filter(ThreadPost.thread_url.in_(thread_urls))
                     .order_by(
@@ -225,9 +216,13 @@ def show_search_page(
                     .all()
                 )
 
-                posts_by_thread: Dict[str, List[ThreadPost]] = defaultdict(list)
+                by_number = defaultdict(lambda: defaultdict(list))
+                replies = defaultdict(lambda: defaultdict(list))
                 for p in thread_posts:
-                    posts_by_thread[p.thread_url].append(p)
+                    if p.post_no is not None:
+                        by_number[p.thread_url][p.post_no].append(p)
+                    for n in parse_anchors_csv(p.anchors):
+                        replies[p.thread_url][n].append(p)
 
                 metas = db.query(ThreadMeta).filter(ThreadMeta.thread_url.in_(thread_urls)).all()
                 meta_map: Dict[str, ThreadMeta] = {m.thread_url: m for m in metas}
@@ -257,45 +252,35 @@ def show_search_page(
                         thread_map[thread_url] = block
                         thread_results.append(block)
 
-                    if whole_thread:
-                        targets = by_number[thread_url]
-                        block["entries"].append({
-                            "root": root,
-                            "replies": replies.get((thread_url, root.post_no), []),
-                            "links": [targets[n] for n in parse_anchors_csv(root.anchors) if n in targets],
-                        })
-                        continue
-
-                    all_posts_thread = posts_by_thread.get(thread_url, [])
-
-                    context_posts: List[ThreadPost] = []
-                    if root.post_no is not None and all_posts_thread:
-                        start_no = max(1, root.post_no - 5)
-                        end_no = root.post_no + 5
+                    numbered = by_number[thread_url]
+                    context_posts = []
+                    if root.post_no is not None:
                         context_posts = [
-                            p
-                            for p in all_posts_thread
-                            if p.post_no is not None and start_no <= p.post_no <= end_no
+                            p for n in range(max(1, root.post_no - 5), root.post_no + 6)
+                            for p in numbered.get(n, ())
                         ]
-
-                    tree_items = build_reply_tree(all_posts_thread, root)
-
-                    anchor_targets: List[ThreadPost] = []
-                    if root.anchors:
-                        nums = parse_anchors_csv(root.anchors)
-                        if nums and all_posts_thread:
-                            num_set = set(nums)
-                            anchor_targets = [
-                                p
-                                for p in all_posts_thread
-                                if p.post_no is not None and p.post_no in num_set
-                            ]
+                    anchor_targets = [
+                        p for n in sorted(set(parse_anchors_csv(root.anchors)))
+                        for p in numbered.get(n, ())
+                    ]
+                    # Send a shared reply index only when deeply nested trees would
+                    # otherwise repeat thousands of full bodies in a single page.
+                    children = replies[thread_url]
+                    tree_items = build_reply_tree(children, root, 13 if shown_count > 100 else None)
+                    deferred = shown_count > 100 and len(tree_items) > 12
+                    if deferred and "reply_index" not in block:
+                        block["reply_index"] = {
+                            p.id: [child.id for child in children.get(p.post_no, ())]
+                            for group in children.values() for p in group
+                        }
+                        block["reply_posts"] = {p.id: p for group in children.values() for p in group}
 
                     block["entries"].append(
                         {
                             "root": root,
                             "context": context_posts,
-                            "tree": tree_items,
+                            "tree": tree_items[:12] if deferred else tree_items,
+                            "continuation": [p.id for p in children[root.post_no]] if deferred else [],
                             "anchor_targets": anchor_targets,
                         }
                     )
@@ -329,7 +314,6 @@ def show_search_page(
             "per_page": per_page,
             "last_page": last_page,
             "sort": sort,
-            "whole_thread": whole_thread,
             "highlight": highlight_text,
             "error_message": error_message,
             "popular_tags": popular_tags,

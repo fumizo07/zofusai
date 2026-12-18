@@ -64,8 +64,8 @@
                 <div class="quick-menu-section">
                     <form method="get" action="/" class="quick-menu-form">
                         <input type="hidden" name="page" value="1">
-                        <input type="hidden" name="per_page" value="{{ per_page|default(20) }}">
-                        <input type="hidden" name="sort" value="{{ sort|default('oldest') }}">
+                        <input type="hidden" name="per_page" value="{{ per_page|default('all') }}">
+                        <input type="hidden" name="sort" value="{{ sort|default('newest') }}">
 
                         <div class="form-row">
                             <label>キーワード：</label>
