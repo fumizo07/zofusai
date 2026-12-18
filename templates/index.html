@@ -4,6 +4,16 @@
 {% set active_page = "index" %}
 {% include "_header.html" %}
 
+{% macro reply_row(post, depth) %}
+    <div class="tree-item" style="margin-left: min({{ depth * 10 }}px, 25%);">
+        <div class="tree-meta">
+            {% if post.post_no %}#{{ post.post_no }}{% else %}ID {{ post.id }}{% endif %}
+            {% if post.posted_at %}／ {{ post.posted_at }}{% endif %}
+        </div>
+        <div class="tree-body">{{- highlight(post.body, keyword) -}}</div>
+    </div>
+{% endmacro %}
+
 <main>
     {% if error_message %}
         <p class="error-message">{{ error_message }}</p>
@@ -30,7 +40,7 @@
         <div class="inner-flex-box">
             <label for="per_page_top">1ページ表示件数：</label>
             <select id="per_page_top" name="per_page">
-              {% set pp = per_page or 20 %}
+              {% set pp = per_page or 'all' %}
               <option value="10" {% if pp == 10 %}selected{% endif %}>10</option>
               <option value="20" {% if pp == 20 %}selected{% endif %}>20</option>
               <option value="50" {% if pp == 50 %}selected{% endif %}>50</option>
@@ -130,6 +140,13 @@
                         </div>
                     </div>
 
+                    {% if thread.reply_posts %}
+                        {% for rid, reply in thread.reply_posts.items() %}
+                            <template id="reply-{{ rid }}" data-children="{{ thread.reply_index[rid]|join(' ') }}">
+                                {{ reply_row(reply, 0) }}
+                            </template>
+                        {% endfor %}
+                    {% endif %}
                     <div class="thread-results">
                         {% for item in thread.entries %}
                             {% set post = item.root %}
@@ -159,14 +176,6 @@
 
                                 <div class="result-text">{{- highlight(post.body, keyword) -}}</div>
 
-                                {% if whole_thread %}
-                                    {% for target in item.links %}
-                                        <a href="#post-{{ target.id }}">参照先 #{{ target.post_no }}</a>
-                                    {% endfor %}
-                                    {% for reply in item.replies %}
-                                        <a href="#post-{{ reply.id }}">返信 #{{ reply.post_no or '番号不明' }}</a>
-                                    {% endfor %}
-                                {% endif %}
                                 {% if item.anchor_targets %}
                                     <div class="section-title-small">このレスが参照しているレス</div>
                                     {% for a in item.anchor_targets %}
@@ -181,22 +190,18 @@
                                 {% endif %}
 
 
-                                {% if not whole_thread %}
                                 <div class="section-title">このレスへの返信ツリー</div>
                                 {% if item.tree %}
                                     {% for node in item.tree %}
-                                        <div class="tree-item" style="margin-left: {{ node.depth * 10 }}px;">
-                                            <div class="tree-meta">
-                                                {% if node.post.post_no %}#{{ node.post.post_no }}{% else %}ID {{ node.post.id }}{% endif %}
-                                                {% if node.post.posted_at %}／ {{ node.post.posted_at }}{% endif %}
-                                            </div>
-                                            <div class="tree-body">{{- highlight(node.post.body, keyword) -}}</div>
-                                        </div>
+                                        {{ reply_row(node.post, node.depth) }}
                                     {% endfor %}
                                 {% else %}
                                     <p class="no-result">このレスへの返信（アンカー）は見つかりませんでした。</p>
                                 {% endif %}
 
+                                {% if item.continuation %}
+                                    <div class="reply-continuation" style="height:1px" data-root="{{ post.id }}"
+                                         data-skip="{{ item.tree|length }}" data-children="{{ item.continuation|join(' ') }}"></div>
                                 {% endif %}
                                 {% if item.context %}
                                     <div class="section-title">このレスの前後（コンテキスト）</div>
@@ -291,7 +296,7 @@
             <div class="inner-flex-box">
                 <label for="per_page_bottom">1ページ表示件数：</label>
                 <select id="per_page_bottom" name="per_page">
-                  {% set pp = per_page or 20 %}
+                  {% set pp = per_page or 'all' %}
                   <option value="10" {% if pp == 10 %}selected{% endif %}>10</option>
                   <option value="20" {% if pp == 20 %}selected{% endif %}>20</option>
                   <option value="50" {% if pp == 50 %}selected{% endif %}>50</option>
@@ -328,6 +333,57 @@
         </form>
     {% endif %}
 </main>
+{% if shown_count > 100 %}
+<script>
+(() => {
+    // Continue the server's depth-first traversal as the reader approaches
+    // each long tree. The templates contain all reply bodies, including non-hits.
+    const markers = document.querySelectorAll('.reply-continuation');
+    if (!markers.length) return;
+    const cursors = new WeakMap();
+    function appendBatch(marker) {
+        const cursor = cursors.get(marker);
+        const fragment = document.createDocumentFragment();
+        let added = 0;
+        while (cursor.stack.length && added < 40) {
+            const [id, depth] = cursor.stack.pop();
+            if (cursor.seen.has(id)) continue;
+            cursor.seen.add(id);
+            const source = document.getElementById('reply-' + id);
+            if (!source) continue;
+            if (source.dataset.children) {
+                for (const child of source.dataset.children.split(' ').reverse())
+                    cursor.stack.push([child, depth + 1]);
+            }
+            if (cursor.skip > 0) { cursor.skip--; continue; }
+            const row = source.content.firstElementChild.cloneNode(true);
+            row.style.marginLeft = 'min(' + (depth * 10) + 'px, 25%)';
+            fragment.append(row);
+            added++;
+        }
+        marker.before(fragment);
+        if (!cursor.stack.length) marker.remove();
+        else if (observer) observer.observe(marker);
+        else requestAnimationFrame(() => appendBatch(marker));
+    }
+    const observer = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+        for (const {target, isIntersecting} of entries) {
+            if (!isIntersecting) continue;
+            observer.unobserve(target);
+            appendBatch(target);
+        }
+    }, {rootMargin:'800px 0px'}) : null;
+    for (const marker of markers) {
+        cursors.set(marker, {
+            seen:new Set([marker.dataset.root]), skip:Number(marker.dataset.skip),
+            stack:marker.dataset.children.split(' ').reverse().map(id => [id, 0])
+        });
+        if (observer) observer.observe(marker);
+        else appendBatch(marker);
+    }
+})();
+</script>
+{% endif %}
 
 
 
