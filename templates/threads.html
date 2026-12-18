@@ -30,7 +30,7 @@
                 {% for t in threads %}
                     <tr>
                         <td>
-                            <div class="thread-title">{{ t.thread_title }}</div>
+                            <div class="thread-title"><a href="/?thread_filter={{ t.thread_url | urlencode }}">{{ t.thread_title or t.thread_url }}</a></div>
                             <div class="thread-url">{{ t.thread_url }}</div>
                         </td>
                         <td>
@@ -53,8 +53,6 @@
                             {{ t.post_count }}
                         </td>
                         <td>
-                            <!-- このスレだけ検索（thread_filter に URL を突っ込む） -->
-                            <a class="btn-sm" href="/?thread_filter={{ t.thread_url | urlencode }}">このスレで検索</a>
 
                             <!-- このスレだけ再取得 -->
                             <form method="post" action="/admin/refetch" style="display:inline;">

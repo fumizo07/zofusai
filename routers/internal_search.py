@@ -52,20 +52,17 @@ def build_reply_tree(all_posts: List["ThreadPost"], root: "ThreadPost") -> List[
     result: List[dict] = []
     visited_ids: set[int] = set()
 
-    def dfs(post: ThreadPost, depth: int) -> None:
+    # Long chains in a completed thread can exceed Python's recursion limit.
+    stack = [(p, 0) for p in reversed(replies.get(root.post_no, []))]
+    while stack:
+        post, depth = stack.pop()
         if post.id in visited_ids:
-            return
+            continue
         visited_ids.add(post.id)
         if post.id != root.id:
             result.append({"post": post, "depth": depth})
-        if post.post_no is None:
-            return
-        for child in replies.get(post.post_no, []):
-            dfs(child, depth + 1)
-
-    if root.post_no is not None:
-        for child in replies.get(root.post_no, []):
-            dfs(child, 0)
+        if post.post_no is not None:
+            stack.extend((p, depth + 1) for p in reversed(replies.get(post.post_no, [])))
     return result
 
 
@@ -77,7 +74,8 @@ def show_search_page(
     tags: str = "",
     tag_mode: str = "or",
     page: int = 1,
-    per_page: int = 50,
+    per_page: str = "50",
+    sort: str = "oldest",
     db: Session = Depends(get_db),
 ):
     from sqlalchemy import or_
@@ -97,14 +95,12 @@ def show_search_page(
     if page < 1:
         page = 1
 
-    try:
-        per_page = int(per_page)
-    except Exception:
-        per_page = 50
-
-    allowed_per_pages = (10, 20, 50, 100)
-    if per_page not in allowed_per_pages:
-        per_page = 50
+    show_all = per_page == "all"
+    per_page = "all" if show_all else int(per_page) if per_page in ("10", "20", "50", "100") else 50
+    sort = "newest" if sort == "newest" else "oldest"
+    # A thread-only search already contains every post. Link replies in place
+    # instead of rendering every descendant and neighbouring post repeatedly.
+    whole_thread = show_all and bool(thread_filter_raw) and not (keyword_raw or tags_input_raw)
 
     # tags（トークン化）
     tags_list: List[str] = parse_tags_input(tags_input_raw)
@@ -147,6 +143,8 @@ def show_search_page(
                 "thread_filter": thread_filter_raw,
                 "tags": tags_input_raw,
                 "tag_mode": tag_mode,
+                "sort": sort,
+                "per_page": per_page,
             }
             qs = urlencode(params, doseq=False)
             entry = {"params": params, "url": "/?" + qs}
@@ -188,27 +186,35 @@ def show_search_page(
 
             hit_count = hits_q.count()
 
-            last_page = max(1, (hit_count + per_page - 1) // per_page)
-            if page > last_page:
-                page = last_page
-            offset = (page - 1) * per_page
-
-            hits_page: List[ThreadPost] = (
-                hits_q.order_by(
-                    ThreadPost.thread_url.asc(),
-                    func.coalesce(ThreadPost.post_no, 10**9).asc(),
-                    ThreadPost.id.asc(),
-                )
-                .limit(per_page)
-                .offset(offset)
-                .all()
+            # Sort before slicing, retaining separate thread blocks and placing
+            # unnumbered posts after numbered posts in either direction.
+            newest = sort == "newest"
+            ordered = hits_q.order_by(
+                ThreadPost.thread_url.asc(),
+                (ThreadPost.post_no.desc() if newest else ThreadPost.post_no.asc()).nullslast(),
+                ThreadPost.id.desc() if newest else ThreadPost.id.asc(),
             )
+            if show_all:
+                page = 1
+            else:
+                page = min(page, max(1, (hit_count + per_page - 1) // per_page))
+                ordered = ordered.limit(per_page).offset((page - 1) * per_page)
+            hits_page = ordered.all()
             shown_count = len(hits_page)
+
+            if whole_thread:
+                by_number = defaultdict(dict)
+                replies = defaultdict(list)
+                for post in hits_page:
+                    if post.post_no is not None:
+                        by_number[post.thread_url][post.post_no] = post
+                    for number in parse_anchors_csv(post.anchors):
+                        replies[post.thread_url, number].append(post)
 
             if hits_page:
                 thread_urls = sorted({p.thread_url for p in hits_page if p.thread_url})
 
-                thread_posts: List[ThreadPost] = (
+                thread_posts: List[ThreadPost] = [] if whole_thread else (
                     db.query(ThreadPost)
                     .filter(ThreadPost.thread_url.in_(thread_urls))
                     .order_by(
@@ -250,6 +256,15 @@ def show_search_page(
                         }
                         thread_map[thread_url] = block
                         thread_results.append(block)
+
+                    if whole_thread:
+                        targets = by_number[thread_url]
+                        block["entries"].append({
+                            "root": root,
+                            "replies": replies.get((thread_url, root.post_no), []),
+                            "links": [targets[n] for n in parse_anchors_csv(root.anchors) if n in targets],
+                        })
+                        continue
 
                     all_posts_thread = posts_by_thread.get(thread_url, [])
 
@@ -294,7 +309,7 @@ def show_search_page(
 
     recent_searches_view = list(RECENT_SEARCHES)[::-1]
 
-    last_page = max(1, (hit_count + per_page - 1) // per_page)
+    last_page = 1 if show_all else max(1, (hit_count + per_page - 1) // per_page)
     if page > last_page:
         page = last_page
 
@@ -313,6 +328,8 @@ def show_search_page(
             "page": page,
             "per_page": per_page,
             "last_page": last_page,
+            "sort": sort,
+            "whole_thread": whole_thread,
             "highlight": highlight_text,
             "error_message": error_message,
             "popular_tags": popular_tags,

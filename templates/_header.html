@@ -65,6 +65,7 @@
                     <form method="get" action="/" class="quick-menu-form">
                         <input type="hidden" name="page" value="1">
                         <input type="hidden" name="per_page" value="{{ per_page|default(20) }}">
+                        <input type="hidden" name="sort" value="{{ sort|default('oldest') }}">
 
                         <div class="form-row">
                             <label>キーワード：</label>
