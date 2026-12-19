@@ -10,7 +10,7 @@ from typing import List, Tuple, Optional
 from urllib.parse import urlencode, urlparse, urlunparse
 
 from fastapi import APIRouter, Depends, Form, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from sqlalchemy import and_, desc, exists, func, or_
 from sqlalchemy.orm import Session
 
@@ -984,11 +984,10 @@ def kb_person_page(
     )
 
 
-@router.get("/kb/person/{person_id}/external_search")
-def kb_person_external_search(person_id: int, db: Session = Depends(get_db)):
+def _person_search_params(person_id: int, db: Session):
     person = db.query(KBPerson).filter(KBPerson.id == int(person_id)).first()
     if not person:
-        return RedirectResponse(url="/kb", status_code=303)
+        return None
 
     store = db.query(KBStore).filter(KBStore.id == person.store_id).first()
 
@@ -1015,6 +1014,21 @@ def kb_person_external_search(person_id: int, db: Session = Depends(get_db)):
         if board_id:
             params["board_id"] = board_id
 
+    return params
+
+
+@router.get("/kb/person/{person_id}/external_search/conditions")
+def kb_person_search_conditions(person_id: int, db: Session = Depends(get_db)):
+    params = _person_search_params(person_id, db)
+    return JSONResponse(params or {}, status_code=200 if params else 404,
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/kb/person/{person_id}/external_search")
+def kb_person_external_search(person_id: int, db: Session = Depends(get_db)):
+    params = _person_search_params(person_id, db)
+    if params is None:
+        return RedirectResponse(url="/kb", status_code=303)
     url = "/thread_search?" + urlencode(params)
     return RedirectResponse(url=url, status_code=303)
 
