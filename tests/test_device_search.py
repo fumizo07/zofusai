@@ -163,6 +163,19 @@ class DeviceSearchTests(unittest.TestCase):
         self.assertEqual(client.post(path, json=conditions, auth=AUTH, headers=WEB_HEADERS).status_code, 200)
         record.assert_not_called()
 
+    def test_osaka_shop_boards_are_selectable_only_in_osaka(self):
+        options = self.client.get(OPTIONS_PATH, auth=AUTH).json()
+        labels = {b["id"]: b["label"] for b in options["boards"]["136"]}
+        self.assertEqual(DEFAULT_BOARD_ID_BY_CATEGORY["136"], "1714")
+        path = "/api/device/v1/external-search/web-validate"
+        for board, region in (("1714", "キタ・北摂近郊"), ("6066", "中央・東部"), ("6067", "ミナミ・泉州")):
+            with self.subTest(board=board):
+                self.assertEqual(labels[board], region + "メンエス・リフレ・癒し・お店")
+                conditions = dict(area="7", period="all", category="136", board=board, keyword="テスト")
+                for area, status in (("7", 200), ("18", 422)):
+                    response = self.client.post(path, json={**conditions, "area": area}, auth=AUTH, headers=WEB_HEADERS)
+                    self.assertEqual(response.status_code, status)
+
     def test_options_reuse_existing_search_constants(self):
         response = self.client.get(OPTIONS_PATH, auth=AUTH)
         self.assertEqual(response.status_code, 200)
