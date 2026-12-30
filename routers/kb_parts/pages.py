@@ -18,6 +18,7 @@ from app_context import templates
 from db import get_db
 from models import KBPerson, KBRegion, KBSetting, KBStore, KBVisit
 
+from .shifts import shift_key
 from .diary_core import (
     diary_state_enabled,
     get_diary_state_map,
@@ -1528,6 +1529,7 @@ def kb_delete_person(request: Request, person_id: int, db: Session = Depends(get
     try:
         db.query(KBVisit).filter(KBVisit.person_id == int(person_id)).delete(synchronize_session=False)
         db.query(KBPerson).filter(KBPerson.id == int(person_id)).delete(synchronize_session=False)
+        db.query(KBSetting).filter(KBSetting.key == shift_key(person_id)).delete(synchronize_session=False)
 
         if diary_state_enabled():
             try:
