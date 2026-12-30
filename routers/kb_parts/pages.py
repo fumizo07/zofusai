@@ -701,6 +701,12 @@ def _store_revision(store):
     return sha256(json.dumps(data).encode()).hexdigest()
 
 
+def _price_revision(price):
+    data = [price.id, price.store_id, str(price.created_at), str(price.updated_at),
+            price.name, price.items]
+    return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 @router.post("/kb/store/{store_id}/manage")
 def kb_manage_store(
     request: Request,
@@ -709,6 +715,9 @@ def kb_manage_store(
     revision: str = Form(...),
     region_id: Optional[int] = Form(None),
     confirm_empty: str = Form(""),
+    price_id: Optional[int] = Form(None),
+    price_revision: str = Form(""),
+    confirm_price: str = Form(""),
     db: Session = Depends(get_db),
 ):
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
@@ -737,6 +746,18 @@ def kb_manage_store(
                     person.search_norm = build_person_search_blob(db, person)
                 db.commit()
             return back("moved")
+        if action == "delete_price":
+            if not price_id or confirm_price != "yes":
+                return back("invalid")
+            if db.query(KBPerson.id).filter_by(store_id=store_id).first():
+                return back("occupied")
+            price = (db.query(KBPriceTemplate).filter_by(id=price_id, store_id=store_id)
+                     .with_for_update().first())
+            if not price or price_revision != _price_revision(price):
+                return back("price_stale")
+            db.delete(price)
+            db.commit()
+            return back("price_deleted")
         if action != "delete" or confirm_empty != "yes":
             return back("invalid")
         # The displayed person list can be filtered. Check the database under the store lock.
@@ -825,7 +846,11 @@ def kb_store_page(
             "store_regions": db.query(KBRegion).order_by(KBRegion.name).all(),
             "store_revision": _store_revision(store),
             "store_has_people": bool(person_ids),
-            "store_has_prices": not person_ids and db.query(KBPriceTemplate.id).filter_by(store_id=store.id).first() is not None,
+            "store_prices": [] if person_ids else [
+                (price.id, price.name, _price_revision(price))
+                for price in db.query(KBPriceTemplate).filter_by(store_id=store.id)
+                .order_by(KBPriceTemplate.name, KBPriceTemplate.id)
+            ],
             "region": region,
             "store": store,
             "persons": persons,
