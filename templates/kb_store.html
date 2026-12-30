@@ -43,12 +43,15 @@
       {% set result = request.query_params.get("manage") %}
       {% if result == "moved" %}
         <p role="status">店舗の登録地域を保存しました。</p>
+      {% elif result == "price_deleted" %}
+        <p role="status">選択した料金テンプレートを1件削除しました。店舗は残っています。</p>
       {% elif result %}
         <p class="error-message" role="alert">{{ {
           "dup": "移動先に同名の店舗があります。店舗は統合されません。",
           "stale": "別の画面で店舗情報が変更されました。内容を確認してください。",
           "occupied": "人物が登録されているため削除できません。",
           "prices": "料金テンプレートが登録されているため削除できません。",
+          "price_stale": "料金テンプレートが変更または削除されています。再確認してください。",
           "invalid": "移動先または削除の確認を見直してください。"
         }.get(result, "店舗情報を変更できませんでした。") }}</p>
       {% endif %}
@@ -67,8 +70,23 @@
         <p class="muted">人物・利用ログ・店舗メモも一緒に移動します。編集中の店舗情報は先に保存してください。</p>
       </form>
       {% if not store_has_people %}
-        {% if store_has_prices %}
-          <p class="muted">料金テンプレートが登録されている店舗は削除できません。</p>
+        {% if store_prices %}
+          <details {% if result in ("price_deleted", "price_stale", "prices") %}open{% endif %}>
+            <summary>料金テンプレートを管理（{{ store_prices|length }}件）</summary>
+            <p class="muted">料金テンプレートが残っている間は店舗を削除できません。必要なものは残してください。</p>
+            {% for tid, name, version in store_prices %}
+              <form method="post" action="/kb/store/{{ store.id }}/manage" class="form-row"
+                    onsubmit="return confirm('料金テンプレート「' + this.querySelector('strong').textContent + '」だけを削除します。元に戻せません。よろしいですか？');">
+                <input type="hidden" name="revision" value="{{ store_revision }}">
+                <input type="hidden" name="action" value="delete_price">
+                <input type="hidden" name="price_id" value="{{ tid }}">
+                <input type="hidden" name="price_revision" value="{{ version }}">
+                <label><input type="checkbox" name="confirm_price" value="yes" required>
+                  <strong>{{ name }}</strong> を削除する</label>
+                <button type="submit" class="btn-secondary">この1件を削除</button>
+              </form>
+            {% endfor %}
+          </details>
         {% else %}
           <details>
             <summary>空店舗を削除</summary>
