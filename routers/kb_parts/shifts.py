@@ -31,6 +31,7 @@ def _state(p, row):
         return {"id": p.id, "enabled": False}
     return {"id": p.id, "enabled": True, "url": p.url or "",
             "revision": state["revision"], "checked": state.get("checked"),
+            "week": state.get("week"),
             "start": state.get("start"), "end": state.get("end")}
 
 
@@ -46,7 +47,14 @@ def shifts(response: Response, ids: str = Query(..., max_length=2000), db: Sessi
     return [_state(p, rows.get(shift_key(p.id))) for p in people]
 
 
+class Shift(BaseModel):
+    start: str
+    end: str
+
+
 class Change(BaseModel):
+    week: Optional[list[Shift]] = None
+    empty: StrictBool = False
     enabled: Optional[StrictBool] = None
     revision: Optional[str] = None
     start: Optional[str] = None
@@ -78,16 +86,37 @@ def update_shift(pid: int, change: Change, request: Request, response: Response,
         # Reject stale fetches after opt-out, profile edits or another device update.
         if not old["enabled"] or change.revision != old["revision"]:
             raise HTTPException(409)
-        try:
-            start, end = [datetime.strptime(x, "%Y-%m-%dT%H:%M").replace(tzinfo=JST)
-                          for x in (change.start, change.end)]
-        except (TypeError, ValueError):
-            raise HTTPException(422)
         now = datetime.now(JST)
-        if not now < start < now + timedelta(days=93) or not start < end <= start + timedelta(days=1):
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        weekly = change.week is not None
+        slots = change.week if weekly else [change]
+        if (len(slots) > 64 or change.empty != (not slots)
+                or (weekly and (change.start or change.end))):
             raise HTTPException(422)
-        value = {"profile": _profile(p), "checked": now.isoformat(timespec="minutes"),
-                 "start": start.isoformat(timespec="minutes"), "end": end.isoformat(timespec="minutes")}
+        times = set()
+        for slot in slots:
+            try:
+                start, end = [datetime.strptime(x, "%Y-%m-%dT%H:%M").replace(tzinfo=JST)
+                              for x in (slot.start, slot.end)]
+            except (TypeError, ValueError):
+                raise HTTPException(422)
+            if not start < end <= start + timedelta(days=1):
+                raise HTTPException(422)
+            # Keep today's completed shifts and overnight work still in progress.
+            if weekly:
+                if (start < today and end <= now) or start >= today + timedelta(days=7):
+                    raise HTTPException(422)
+            elif not now < start < now + timedelta(days=93):
+                raise HTTPException(422)
+            times.add((start, end))
+        value = {"profile": _profile(p), "checked": now.isoformat(timespec="seconds")}
+        items = [{"start": a.isoformat(timespec="minutes"), "end": b.isoformat(timespec="minutes")}
+                 for a, b in sorted(times)]
+        if weekly:
+            value["week"] = items
+        if items:
+            # Old clients still receive one interval.
+            value.update(next((i for i in items if datetime.fromisoformat(i["end"]) > now), items[-1]))
     value["revision"] = secrets.token_hex(16)
     if not row:
         row = KBSetting(key=key)
