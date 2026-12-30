@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app_context import templates
 from db import get_db
 from models import KBRegion, KBStore, KBPerson, KBVisit, KBPriceTemplate
-from routers.kb_parts.pages import router, _store_revision
+from routers.kb_parts.pages import router, _store_revision, _price_revision
 
 
 class StoreManagement(unittest.TestCase):
@@ -91,3 +91,38 @@ class StoreManagement(unittest.TestCase):
                 db.add(KBPerson(name="Example", store_id=1))
                 db.commit()
             self.assertNotIn("空店舗を削除", self.client.get("/kb/store/1?rating_min=5").text)
+
+    def test_price_delete_is_individual_scoped_and_versioned(self):
+        with self.session() as db:
+            db.add(KBStore(id=2, region_id=1, name="Other"))
+            db.add_all([KBPriceTemplate(id=i, store_id=sid, name=f"item-{i}", items=[])
+                        for i, sid in [(1, 1), (2, 1), (3, 2)]])
+            db.commit()
+            versions = {p.id: _price_revision(p) for p in db.query(KBPriceTemplate)}
+        layout = DictLoader({"_header.html": "", "_footer.html": ""})
+        with patch.object(templates.env, "loader", ChoiceLoader([layout, templates.env.loader])):
+            page = self.client.get("/kb/store/1").text
+            self.assertIn(versions[1], page)
+            self.assertNotIn("item-3", page)
+            self.assertNotIn("空店舗を削除", page)
+
+        def remove(i, confirm="yes"):
+            return self.post(action="delete_price", price_id=i, price_revision=versions[i],
+                             confirm_price=confirm)
+
+        self.assertIn("price_stale", remove(3))
+        self.assertIn("invalid", remove(1, ""))
+        self.assertIn("price_deleted", remove(1))
+        self.assertIn("price_stale", remove(1))
+        self.assertIn("prices", self.post(action="delete", confirm_empty="yes"))
+        with self.session() as db:
+            self.assertEqual(db.query(KBPriceTemplate).count(), 2)
+            db.get(KBPriceTemplate, 2).name = "updated"
+            db.commit()
+            self.assertIn("price_stale", remove(2))
+            versions[2] = _price_revision(db.get(KBPriceTemplate, 2))
+        self.assertIn("price_deleted", remove(2))
+        with self.session() as db:
+            self.assertIsNotNone(db.get(KBStore, 1))
+            self.assertIsNotNone(db.get(KBPriceTemplate, 3))
+        self.assertIn("store_delete=done", self.post(action="delete", confirm_empty="yes"))
