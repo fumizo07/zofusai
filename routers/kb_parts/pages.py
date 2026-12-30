@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 import os
+from hashlib import sha256
 import json
 import unicodedata
 from datetime import datetime
 from typing import List, Tuple, Optional
 from urllib.parse import urlencode, urlparse, urlunparse
 
-from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from sqlalchemy import and_, desc, exists, func, or_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app_context import templates
 from db import get_db
-from models import KBPerson, KBRegion, KBSetting, KBStore, KBVisit
+from models import KBPerson, KBRegion, KBSetting, KBStore, KBVisit, KBPriceTemplate
 
+from .shifts import shift_key
 from .diary_core import (
     diary_state_enabled,
     get_diary_state_map,
@@ -692,6 +695,63 @@ def kb_update_store(
 
     return RedirectResponse(url=back_url + "?store_update=done", status_code=303)
 
+def _store_revision(store):
+    # A stale tab must not remove or move a changed or recreated store.
+    data = [store.id, store.created_at.isoformat(), store.region_id, store.name, store.memo]
+    return sha256(json.dumps(data).encode()).hexdigest()
+
+
+@router.post("/kb/store/{store_id}/manage")
+def kb_manage_store(
+    request: Request,
+    store_id: int,
+    action: str = Form(...),
+    revision: str = Form(...),
+    region_id: Optional[int] = Form(None),
+    confirm_empty: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403)
+
+    def back(status):
+        return RedirectResponse(f"/kb/store/{store_id}?manage={status}", status_code=303)
+
+    try:
+        store = db.query(KBStore).filter_by(id=store_id).with_for_update().first()
+        if not store:
+            return RedirectResponse("/kb?store_delete=missing", status_code=303)
+        if revision != _store_revision(store):
+            return back("stale")
+        if action == "move":
+            if not region_id or not db.get(KBRegion, region_id):
+                return back("invalid")
+            if db.query(KBStore.id).filter(
+                KBStore.region_id == region_id, KBStore.name == store.name, KBStore.id != store_id
+            ).first():
+                return back("dup")
+            if region_id != store.region_id:
+                store.region_id = region_id
+                db.flush()
+                for person in db.query(KBPerson).filter_by(store_id=store_id).with_for_update():
+                    person.search_norm = build_person_search_blob(db, person)
+                db.commit()
+            return back("moved")
+        if action != "delete" or confirm_empty != "yes":
+            return back("invalid")
+        # The displayed person list can be filtered. Check the database under the store lock.
+        if db.query(KBPerson.id).filter_by(store_id=store_id).first():
+            return back("occupied")
+        if db.query(KBPriceTemplate.id).filter_by(store_id=store_id).first():
+            return back("prices")
+        db.delete(store)
+        db.commit()
+        return RedirectResponse("/kb?store_delete=done", status_code=303)
+    except SQLAlchemyError:
+        db.rollback()
+        return back("failed")
+
+
 @router.get("/kb/store/{store_id}", response_class=HTMLResponse)
 def kb_store_page(
     request: Request,
@@ -762,6 +822,10 @@ def kb_store_page(
         context={
             "request": request,
             "kb_allow_secret": _get_kb_allow_secret(),
+            "store_regions": db.query(KBRegion).order_by(KBRegion.name).all(),
+            "store_revision": _store_revision(store),
+            "store_has_people": bool(person_ids),
+            "store_has_prices": not person_ids and db.query(KBPriceTemplate.id).filter_by(store_id=store.id).first() is not None,
             "region": region,
             "store": store,
             "persons": persons,
@@ -1528,6 +1592,7 @@ def kb_delete_person(request: Request, person_id: int, db: Session = Depends(get
     try:
         db.query(KBVisit).filter(KBVisit.person_id == int(person_id)).delete(synchronize_session=False)
         db.query(KBPerson).filter(KBPerson.id == int(person_id)).delete(synchronize_session=False)
+        db.query(KBSetting).filter(KBSetting.key == shift_key(person_id)).delete(synchronize_session=False)
 
         if diary_state_enabled():
             try:

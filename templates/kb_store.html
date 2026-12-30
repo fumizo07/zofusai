@@ -40,6 +40,49 @@
           <div class="muted">✅ 保存しました。</div>
         {% endif %}
       </form>
+      {% set result = request.query_params.get("manage") %}
+      {% if result == "moved" %}
+        <p role="status">店舗の登録地域を保存しました。</p>
+      {% elif result %}
+        <p class="error-message" role="alert">{{ {
+          "dup": "移動先に同名の店舗があります。店舗は統合されません。",
+          "stale": "別の画面で店舗情報が変更されました。内容を確認してください。",
+          "occupied": "人物が登録されているため削除できません。",
+          "prices": "料金テンプレートが登録されているため削除できません。",
+          "invalid": "移動先または削除の確認を見直してください。"
+        }.get(result, "店舗情報を変更できませんでした。") }}</p>
+      {% endif %}
+      <form method="post" action="/kb/store/{{ store.id }}/manage" class="kb-store-edit-form">
+        <input type="hidden" name="revision" value="{{ store_revision }}">
+        <input type="hidden" name="action" value="move">
+        <div class="form-row">
+          <label for="kb_move_region">登録地域を変更：</label>
+          <select name="region_id" id="kb_move_region" required>
+            {% for area in store_regions %}
+              <option value="{{ area.id }}" {% if area.id == store.region_id %}selected{% endif %}>{{ area.name }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="btn-secondary">地域を変更</button>
+        </div>
+        <p class="muted">人物・利用ログ・店舗メモも一緒に移動します。編集中の店舗情報は先に保存してください。</p>
+      </form>
+      {% if not store_has_people %}
+        {% if store_has_prices %}
+          <p class="muted">料金テンプレートが登録されている店舗は削除できません。</p>
+        {% else %}
+          <details>
+            <summary>空店舗を削除</summary>
+            <form method="post" action="/kb/store/{{ store.id }}/manage"
+                  onsubmit="return confirm('この店舗と店舗メモを削除します。元に戻せません。よろしいですか？');">
+              <input type="hidden" name="revision" value="{{ store_revision }}">
+              <input type="hidden" name="action" value="delete">
+              <label><input type="checkbox" name="confirm_empty" value="yes" required>
+                「{{ region.name }}」の「{{ store.name }}」と店舗メモを削除する</label>
+              <button type="submit" class="btn-secondary">この店舗を削除</button>
+            </form>
+          </details>
+        {% endif %}
+      {% endif %}
     </div>
   </section>
 

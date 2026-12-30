@@ -1,0 +1,72 @@
+"""Isolated API checks using synthetic data only."""
+import os
+import unittest
+from datetime import datetime, timedelta
+
+os.environ.setdefault("DATABASE_URL", "sqlite://")
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from db import get_db
+from models import KBPerson, KBSetting
+from routers.kb_parts.shifts import JST, router
+
+
+class TestShifts(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        self.addCleanup(engine.dispose)
+        for model in (KBPerson, KBSetting):
+            model.__table__.create(engine)
+        self.session = sessionmaker(bind=engine)
+        with self.session() as db:
+            db.add(KBPerson(id=1, store_id=1, name="fixture", url="https://example.invalid/a"))
+            db.commit()
+
+        def local_db():
+            with self.session() as db:
+                yield db
+
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_db] = local_db
+        self.client = TestClient(app, headers={"origin": "http://testserver", "X-KB-CSRF": "test"})
+        self.addCleanup(self.client.close)
+        self.client.cookies.set("kb_csrf", "test")
+
+    def post(self, **change):
+        return self.client.post("/kb/api/shifts/1", json=change)
+
+    def read(self):
+        return self.client.get("/kb/api/shifts?ids=1,2").json()[0]
+
+    def test_shared_result_and_opt_out(self):
+        self.assertFalse(self.read()["enabled"])
+        rev = self.post(enabled=True).json()["revision"]
+        tomorrow = datetime.now(JST) + timedelta(days=1)
+        change = dict(revision=rev, start=tomorrow.strftime("%Y-%m-%dT22:00"),
+                      end=(tomorrow + timedelta(days=1)).strftime("%Y-%m-%dT02:00"))
+        saved = self.post(**change).json()
+        self.assertTrue(saved["checked"])
+        self.assertEqual(self.read(), saved)
+        self.assertEqual(self.post(**change).status_code, 409)
+        change["revision"] = saved["revision"]
+        self.assertEqual(self.post(revision=saved["revision"], start="bad").status_code, 422)
+        self.assertEqual(self.read(), saved)
+        self.assertFalse(self.post(enabled=False).json()["enabled"])
+        self.post(enabled=True)
+        self.assertEqual(self.post(**change).status_code, 409)
+        self.assertIsNone(self.read()["start"])
+
+    def test_scope(self):
+        self.assertEqual(self.client.get("/kb/api/shifts?ids=abc").status_code, 400)
+        self.post(enabled=True)
+        with self.session() as db:
+            db.get(KBPerson, 1).url = "https://example.invalid/b"
+            db.commit()
+        self.assertFalse(self.read()["enabled"])
+        self.client.cookies.clear()
+        self.assertEqual(self.post(enabled=True).status_code, 403)
