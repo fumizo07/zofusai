@@ -70,3 +70,35 @@ class TestShifts(unittest.TestCase):
         self.assertFalse(self.read()["enabled"])
         self.client.cookies.clear()
         self.assertEqual(self.post(enabled=True).status_code, 403)
+
+    def test_week_active_and_confirmed_empty(self):
+        rev = self.post(enabled=True).json()["revision"]
+        now = datetime.now(JST)
+        def interval(a, b):
+            return {"start": a.strftime("%Y-%m-%dT%H:%M"), "end": b.strftime("%Y-%m-%dT%H:%M")}
+        active = interval(now - timedelta(hours=1), now + timedelta(hours=1))
+        future = interval(now + timedelta(days=2), now + timedelta(days=2, hours=2))
+        saved = self.post(revision=rev, week=[future, active, active]).json()
+        self.assertEqual(saved, self.read())
+        self.assertEqual(len(saved["week"]), 2)
+        self.assertTrue(saved["start"].startswith(active["start"]))
+        rev = saved["revision"]
+        self.assertEqual(self.post(revision=rev, week=[]).status_code, 422)
+        self.assertEqual(self.post(revision=rev, week=[future], empty=True).status_code, 422)
+        self.assertEqual(self.read(), saved)
+        empty = self.post(revision=rev, week=[], empty=True).json()
+        self.assertTrue(empty["enabled"])
+        self.assertTrue(empty["checked"])
+        self.assertIsNone(empty["start"])
+        self.assertEqual(empty["week"], [])
+        self.assertEqual(self.read(), empty)
+        self.assertEqual(self.post(revision=rev, week=[future]).status_code, 409)
+
+    def test_week_boundaries(self):
+        rev = self.post(enabled=True).json()["revision"]
+        now = datetime.now(JST)
+        for delta in (-2, 7):
+            date = (now + timedelta(days=delta)).date().isoformat()
+            week = [{"start": date+"T12:00", "end": date+"T13:00"}]
+            self.assertEqual(self.post(revision=rev, week=week).status_code, 422)
+        self.assertIsNone(self.read()["checked"])
