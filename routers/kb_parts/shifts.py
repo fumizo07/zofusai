@@ -3,7 +3,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, StrictBool
@@ -31,7 +31,7 @@ def _state(p, row):
         return {"id": p.id, "enabled": False}
     return {"id": p.id, "enabled": True, "url": p.url or "",
             "revision": state["revision"], "checked": state.get("checked"),
-            "week": state.get("week"),
+            "week": state.get("week"), "attempt": state.get("attempt"),
             "start": state.get("start"), "end": state.get("end")}
 
 
@@ -53,6 +53,7 @@ class Shift(BaseModel):
 
 
 class Change(BaseModel):
+    missing: Optional[Literal["S01", "S02"]] = None
     week: Optional[list[Shift]] = None
     empty: StrictBool = False
     enabled: Optional[StrictBool] = None
@@ -74,7 +75,16 @@ def update_shift(pid: int, change: Change, request: Request, response: Response,
     key = shift_key(pid)
     row = db.query(KBSetting).filter(KBSetting.key == key).first()
     old = _state(p, row)
-    if change.enabled is not None:
+    if change.missing is not None:
+        if (change.enabled is not None or change.week is not None or change.empty
+                or change.start is not None or change.end is not None):
+            raise HTTPException(422)
+        if not old["enabled"] or change.revision != old["revision"]:
+            raise HTTPException(409)
+        # Preserve the last confirmed schedule and its timestamp, including an empty week.
+        value = json.loads(row.value)
+        value["attempt"] = {"code": change.missing, "at": datetime.now(JST).isoformat(timespec="seconds")}
+    elif change.enabled is not None:
         if change.enabled == old["enabled"]:
             return old
         if not change.enabled:
