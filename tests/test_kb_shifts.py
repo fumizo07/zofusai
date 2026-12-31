@@ -43,6 +43,38 @@ class TestShifts(unittest.TestCase):
     def read(self):
         return self.client.get("/kb/api/shifts?ids=1,2").json()[0]
 
+    def test_missing_schedule_is_not_an_empty_week(self):
+        rev = self.post(enabled=True).json()["revision"]
+        first = self.post(revision=rev, missing="S02").json()
+        self.assertIsNone(first["checked"])
+        self.assertIsNone(first["week"])
+        self.assertEqual(first["attempt"]["code"], "S02")
+        self.assertEqual(datetime.fromisoformat(first["attempt"]["at"]).tzinfo, JST)
+        self.assertEqual(self.read(), first)
+        self.assertEqual(self.post(revision=rev, missing="S01").status_code, 409)
+        rev = first["revision"]
+        for extra in (dict(week=[]), dict(empty=True), dict(enabled=False), dict(start="x")):
+            self.assertEqual(self.post(revision=rev, missing="S02", **extra).status_code, 422)
+        self.assertEqual(self.post(revision=rev, missing="S03").status_code, 422)
+        self.assertEqual(self.read(), first)
+        self.post(enabled=False)
+        self.assertEqual(self.post(revision=rev, missing="S02").status_code, 409)
+
+    def test_missing_preserves_previous_success_and_is_cleared_on_success(self):
+        rev = self.post(enabled=True).json()["revision"]
+        day = (datetime.now(JST) + timedelta(days=1)).strftime("%Y-%m-%d")
+        for week in ([dict(start=day+"T10:00", end=day+"T12:00")], []):
+            saved = self.post(revision=rev, week=week, empty=not week).json()
+            self.assertIsNone(saved["attempt"])
+            for code in ("S01", "S02"):
+                result = self.post(revision=saved["revision"], missing=code).json()
+                self.assertEqual(result, self.read())
+                self.assertEqual(result["attempt"]["code"], code)
+                for key in ("checked", "week", "start", "end"):
+                    self.assertEqual(result[key], saved[key])
+                saved = result
+            rev = saved["revision"]
+
     def test_shared_result_and_opt_out(self):
         self.assertFalse(self.read()["enabled"])
         rev = self.post(enabled=True).json()["revision"]
